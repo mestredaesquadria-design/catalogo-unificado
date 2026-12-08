@@ -2044,9 +2044,14 @@ export function interpretarIntervaloPaginasPdf(texto: string, maxPagina: number)
       const ini = parseInt(iniStr, 10);
       const fim = parseInt(fimStr, 10);
       if (Number.isFinite(ini) && Number.isFinite(fim)) {
-        const menor = Math.max(1, Math.min(ini, fim));
-        const maior = Math.min(maxPagina, Math.max(ini, fim));
-        for (let p = menor; p <= maior; p++) {
+        const inicioSeguro = Math.max(1, Math.min(maxPagina, ini));
+        const fimSeguro = Math.max(1, Math.min(maxPagina, fim));
+        const passo = inicioSeguro <= fimSeguro ? 1 : -1;
+        for (
+          let p = inicioSeguro;
+          passo > 0 ? p <= fimSeguro : p >= fimSeguro;
+          p += passo
+        ) {
           if (!vistos.has(p)) {
             vistos.add(p);
             resultado.push(p);

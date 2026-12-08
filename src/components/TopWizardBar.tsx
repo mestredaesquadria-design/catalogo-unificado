@@ -1,4 +1,4 @@
-import { ArrowLeft, BookOpen, Bot, Check, FolderClock } from 'lucide-react';
+import { ArrowLeft, BookOpen, BookText, Bot, Check, FolderClock } from 'lucide-react';
 import type { EtapaAssistente } from '../types/catalogo';
 
 interface TopWizardBarProps {
@@ -10,6 +10,7 @@ interface TopWizardBarProps {
   onVoltar: () => void;
   onIrParaEtapa: (etapa: EtapaAssistente) => void;
   onAbrirHistorico: () => void;
+  onAbrirManual?: () => void;
   onAbrirAssistente: () => void;
 }
 
@@ -31,6 +32,7 @@ export function TopWizardBar({
   onVoltar,
   onIrParaEtapa,
   onAbrirHistorico,
+  onAbrirManual,
   onAbrirAssistente,
 }: TopWizardBarProps) {
   return (
@@ -110,12 +112,25 @@ export function TopWizardBar({
           })}
         </nav>
 
-        {/* Direita: Meus catálogos + botão circular compacto do Assistente Virtual */}
-        <div className="flex items-center gap-2 shrink-0">
+        {/* Direita: Manual + Meus catálogos + botão circular compacto do Assistente Virtual */}
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {onAbrirManual && (
+            <button
+              type="button"
+              onClick={onAbrirManual}
+              title="Manual de uso (visualizar, salvar, baixar e exportar)"
+              aria-label="Abrir Manual de uso"
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-[13.5px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+            >
+              <BookText className="w-4 h-4 text-[#1D4ED8] shrink-0" />
+              <span className="hidden md:inline">Manual</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onAbrirHistorico}
-            className="inline-flex items-center gap-2 px-3 sm:px-3.5 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-[13.5px] sm:text-[14px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+            className="inline-flex items-center gap-2 px-2.5 sm:px-3.5 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-[13.5px] sm:text-[14px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer"
           >
             <FolderClock className="w-4 h-4 text-slate-600 shrink-0" />
             <span className="hidden sm:inline">Meus catálogos</span>
@@ -131,7 +146,7 @@ export function TopWizardBar({
             onClick={onAbrirAssistente}
             title="Assistente Virtual (ajuda e correções)"
             aria-label="Abrir Assistente Virtual"
-            className="w-10 h-10 rounded-full bg-[#1D4ED8] hover:bg-[#1E40AF] text-white inline-flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+            className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-[#1D4ED8] hover:bg-[#1E40AF] text-white inline-flex items-center justify-center shrink-0 transition-colors cursor-pointer"
           >
             <Bot className="w-5 h-5" />
           </button>

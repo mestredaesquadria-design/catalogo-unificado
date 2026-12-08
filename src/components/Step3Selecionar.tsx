@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -8,10 +8,12 @@ import {
   CheckSquare,
   ChevronLeft,
   ChevronRight,
+  Columns3,
   Eye,
   FilePlus2,
   GripVertical,
   ImagePlus,
+  LayoutGrid,
   Loader2,
   Plus,
   Sparkles,
@@ -67,15 +69,21 @@ function interpretarIntervaloPaginas(texto: string, maxPagina: number): number[]
   for (const parte of partes) {
     const matchRange = /^(\d+)\s*[-–—]\s*(\d+)$/.exec(parte);
     if (matchRange) {
-      let ini = Number(matchRange[1]);
-      let fim = Number(matchRange[2]);
-      if (ini > fim) [ini, fim] = [fim, ini];
-      const inicioSeguro = Math.max(1, ini);
-      const fimSeguro = Math.min(maxPagina, fim);
-      for (let n = inicioSeguro; n <= fimSeguro; n++) {
-        if (!vistos.has(n)) {
-          vistos.add(n);
-          resultado.push(n);
+      const iniBruto = Number(matchRange[1]);
+      const fimBruto = Number(matchRange[2]);
+      if (maxPagina >= 1 && Number.isFinite(iniBruto) && Number.isFinite(fimBruto)) {
+        const inicioSeguro = Math.max(1, Math.min(maxPagina, iniBruto));
+        const fimSeguro = Math.max(1, Math.min(maxPagina, fimBruto));
+        const passo = inicioSeguro <= fimSeguro ? 1 : -1;
+        for (
+          let n = inicioSeguro;
+          passo > 0 ? n <= fimSeguro : n >= fimSeguro;
+          n += passo
+        ) {
+          if (!vistos.has(n)) {
+            vistos.add(n);
+            resultado.push(n);
+          }
         }
       }
       continue;
@@ -118,8 +126,35 @@ export function Step3Selecionar({
   const [filtroCatalogo, setFiltroCatalogo] = useState<string>('todos');
   const [confirmandoExcluirCatId, setConfirmandoExcluirCatId] = useState<string | null>(null);
   const [confirmandoExcluirPagId, setConfirmandoExcluirPagId] = useState<string | null>(null);
-  const [dragIndex, setDragIndex] = useState<number | null>(null);
-  const [overIndex, setOverIndex] = useState<number | null>(null);
+  const [modoGradeOrdem, setModoGradeOrdem] = useState(false);
+  const [dragAtivo, setDragAtivo] = useState<{
+    origem: 'faixa' | 'grade';
+    deIdx: number;
+    paraIdx: number;
+    pageId: string;
+    rotulo: string;
+    subtitulo: string;
+    miniaturaUrl?: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  const faixaOrdemRef = useRef<HTMLDivElement | null>(null);
+  const suprimirCliqueGridRef = useRef(false);
+  const dragPendenteRef = useRef<{
+    origem: 'faixa' | 'grade';
+    deIdx: number;
+    paraIdx: number;
+    pageId: string;
+    rotulo: string;
+    subtitulo: string;
+    miniaturaUrl?: string;
+    startX: number;
+    startY: number;
+    x: number;
+    y: number;
+    ativo: boolean;
+    pointerId: number;
+  } | null>(null);
 
   const [mostrandoFormReservada, setMostrandoFormReservada] = useState(false);
   const [tituloReservada, setTituloReservada] = useState('');
@@ -201,13 +236,201 @@ export function Step3Selecionar({
     [catalogos, filtroEfetivo],
   );
 
+  const idsValidosRef = useRef<string[]>(idsValidosSelecionados);
+  idsValidosRef.current = idsValidosSelecionados;
+  const onReordenarRef = useRef(onReordenarSelecionadas);
+  onReordenarRef.current = onReordenarSelecionadas;
+
   const moverItem = (de: number, para: number) => {
+    const listaAtual = idsValidosRef.current;
     if (de === para || de < 0 || para < 0) return;
-    if (de >= idsValidosSelecionados.length || para >= idsValidosSelecionados.length) return;
-    const copia = [...idsValidosSelecionados];
+    if (de >= listaAtual.length || para >= listaAtual.length) return;
+    const copia = [...listaAtual];
     const [item] = copia.splice(de, 1);
     copia.splice(para, 0, item);
-    onReordenarSelecionadas(copia);
+    onReordenarRef.current(copia);
+  };
+
+  const encontrarIndiceAlvo = (
+    origem: 'faixa' | 'grade',
+    clientX: number,
+    clientY: number,
+    fallback: number,
+  ): number => {
+    const seletor = origem === 'faixa' ? '[data-sort-idx]' : '[data-grid-selected-idx]';
+    const attr = origem === 'faixa' ? 'data-sort-idx' : 'data-grid-selected-idx';
+    const nos = Array.from(document.querySelectorAll<HTMLElement>(seletor));
+    if (nos.length === 0) return fallback;
+
+    let melhorIdx = fallback;
+    let melhorDist = Infinity;
+
+    for (const no of nos) {
+      const idx = Number(no.getAttribute(attr));
+      if (!Number.isInteger(idx) || idx < 0) continue;
+      const r = no.getBoundingClientRect();
+      if (clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom) {
+        return idx;
+      }
+      const cx = (r.left + r.right) / 2;
+      const cy = (r.top + r.bottom) / 2;
+      const dist = Math.hypot(clientX - cx, clientY - cy);
+      if (dist < melhorDist) {
+        melhorDist = dist;
+        melhorIdx = idx;
+      }
+    }
+
+    return melhorDist <= 180 ? melhorIdx : fallback;
+  };
+
+  useEffect(() => {
+    let rafId = 0;
+
+    const autoScrollLoop = () => {
+      const p = dragPendenteRef.current;
+      if (!p || !p.ativo) {
+        rafId = 0;
+        return;
+      }
+      if (p.origem === 'faixa' && faixaOrdemRef.current && !modoGradeOrdem) {
+        const cont = faixaOrdemRef.current;
+        const rect = cont.getBoundingClientRect();
+        const margem = 68;
+        if (p.x < rect.left + margem) {
+          const forca = Math.max(4, Math.round(((rect.left + margem - p.x) / margem) * 16));
+          cont.scrollLeft -= forca;
+        } else if (p.x > rect.right - margem) {
+          const forca = Math.max(4, Math.round(((p.x - (rect.right - margem)) / margem) * 16));
+          cont.scrollLeft += forca;
+        }
+      }
+      const margemV = 64;
+      if (p.y < margemV) {
+        window.scrollBy(0, -10);
+      } else if (p.y > window.innerHeight - margemV) {
+        window.scrollBy(0, 10);
+      }
+      rafId = window.requestAnimationFrame(autoScrollLoop);
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      const p = dragPendenteRef.current;
+      if (!p || e.pointerId !== p.pointerId) return;
+      p.x = e.clientX;
+      p.y = e.clientY;
+
+      if (!p.ativo) {
+        const limite = p.origem === 'grade' ? 9 : 6;
+        if (Math.hypot(e.clientX - p.startX, e.clientY - p.startY) < limite) return;
+        p.ativo = true;
+        if (p.origem === 'grade') {
+          suprimirCliqueGridRef.current = true;
+        }
+        document.body.style.userSelect = 'none';
+        if (!rafId) rafId = window.requestAnimationFrame(autoScrollLoop);
+      }
+
+      if (e.cancelable) e.preventDefault();
+      const novoAlvo = encontrarIndiceAlvo(p.origem, e.clientX, e.clientY, p.paraIdx);
+      p.paraIdx = novoAlvo;
+      setDragAtivo({
+        origem: p.origem,
+        deIdx: p.deIdx,
+        paraIdx: novoAlvo,
+        pageId: p.pageId,
+        rotulo: p.rotulo,
+        subtitulo: p.subtitulo,
+        miniaturaUrl: p.miniaturaUrl,
+        x: e.clientX,
+        y: e.clientY,
+      });
+    };
+
+    const finalizarDrag = (aplicar: boolean, pointerId?: number) => {
+      const p = dragPendenteRef.current;
+      if (!p) return;
+      if (pointerId !== undefined && eMatches(pointerId, p.pointerId) === false) return;
+      dragPendenteRef.current = null;
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      document.body.style.userSelect = '';
+      if (p.ativo) {
+        if (aplicar && p.deIdx !== p.paraIdx) {
+          moverItem(p.deIdx, p.paraIdx);
+        }
+        setDragAtivo(null);
+        if (p.origem === 'grade') {
+          window.setTimeout(() => {
+            suprimirCliqueGridRef.current = false;
+          }, 80);
+        }
+      }
+    };
+
+    const eMatches = (a: number, b: number) => a === b;
+    const onPointerUp = (e: PointerEvent) => finalizarDrag(true, e.pointerId);
+    const onPointerCancel = (e: PointerEvent) => finalizarDrag(false, e.pointerId);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && dragPendenteRef.current?.ativo) {
+        finalizarDrag(false);
+      }
+    };
+
+    window.addEventListener('pointermove', onPointerMove, { passive: false });
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerCancel);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      document.body.style.userSelect = '';
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerCancel);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [modoGradeOrdem]);
+
+  const iniciarDrag = (
+    e: React.PointerEvent,
+    opts: {
+      origem: 'faixa' | 'grade';
+      deIdx: number;
+      pageId: string;
+      rotulo: string;
+      subtitulo: string;
+      miniaturaUrl?: string;
+      somenteAlcaNoToque?: boolean;
+    },
+  ) => {
+    if (idsValidosSelecionados.length < 2) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const alvo = e.target as HTMLElement | null;
+    if (alvo?.closest('button, select, input, option, a, label')) return;
+    if (
+      opts.somenteAlcaNoToque &&
+      e.pointerType === 'touch' &&
+      !alvo?.closest('[data-drag-handle]')
+    ) {
+      return;
+    }
+    dragPendenteRef.current = {
+      origem: opts.origem,
+      deIdx: opts.deIdx,
+      paraIdx: opts.deIdx,
+      pageId: opts.pageId,
+      rotulo: opts.rotulo,
+      subtitulo: opts.subtitulo,
+      miniaturaUrl: opts.miniaturaUrl,
+      startX: e.clientX,
+      startY: e.clientY,
+      x: e.clientX,
+      y: e.clientY,
+      ativo: false,
+      pointerId: e.pointerId,
+    };
   };
 
   const salvarNovaReservada = (e: React.FormEvent) => {
@@ -474,68 +697,100 @@ export function Step3Selecionar({
         </form>
       )}
 
-      {/* Faixa de reordenação (arrastar e soltar + setinhas) */}
+      {/* Faixa / grade de reordenação (arrastar universal + posição exata + setinhas) */}
       {idsValidosSelecionados.length > 0 && (
         <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-[15.5px] font-bold text-slate-900">
-              Ordem escolhida (arraste para reorganizar)
-            </h2>
-            <span className="text-[13px] text-slate-500">
-              Você também pode usar as setinhas abaixo de cada página
-            </span>
+            <div>
+              <h2 className="text-[15.5px] font-bold text-slate-900">
+                Ordem escolhida — arraste qualquer página para mudar a posição
+              </h2>
+              <p className="text-[12.5px] text-slate-500">
+                Clique e arraste, use as setas ◀ ▶ ou escolha o número da posição. O catálogo sai exatamente nesta ordem.
+              </p>
+            </div>
+
+            {idsValidosSelecionados.length > 4 && (
+              <button
+                type="button"
+                onClick={() => setModoGradeOrdem((v) => !v)}
+                className="min-h-[36px] px-3 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-800 text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+              >
+                {modoGradeOrdem ? (
+                  <>
+                    <Columns3 className="w-3.5 h-3.5 text-[#1D4ED8]" />
+                    <span>Ver em faixa</span>
+                  </>
+                ) : (
+                  <>
+                    <LayoutGrid className="w-3.5 h-3.5 text-[#1D4ED8]" />
+                    <span>Ver todas em grade ({idsValidosSelecionados.length})</span>
+                  </>
+                )}
+              </button>
+            )}
           </div>
 
-          <div className="flex gap-3 overflow-x-auto pb-2 clean-scroll">
+          <div
+            ref={faixaOrdemRef}
+            className={
+              modoGradeOrdem
+                ? 'grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-7 gap-3'
+                : 'flex gap-3 overflow-x-auto pb-2 clean-scroll'
+            }
+          >
             {idsValidosSelecionados.map((id, idx) => {
               const info = mapaPaginas.get(id);
               const res = mapaReservadas.get(id);
               if (!info && !res) return null;
-              const isDragging = dragIndex === idx;
-              const isOver = overIndex === idx && dragIndex !== null && dragIndex !== idx;
+              const isDragging = dragAtivo?.origem === 'faixa' && dragAtivo.deIdx === idx;
+              const isOver =
+                dragAtivo?.origem === 'faixa' &&
+                dragAtivo.paraIdx === idx &&
+                dragAtivo.deIdx !== idx;
+              const rotulo = res ? res.titulo : `Pág. ${info!.pagina.numeroPagina}`;
+              const subtitulo = res ? 'Reservada' : info!.catalogoNome;
 
               return (
                 <div
                   key={id}
-                  draggable
-                  onDragStart={(e) => {
-                    e.dataTransfer.effectAllowed = 'move';
-                    setDragIndex(idx);
-                    setOverIndex(idx);
-                  }}
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    e.dataTransfer.dropEffect = 'move';
-                    if (overIndex !== idx) setOverIndex(idx);
-                  }}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    if (dragIndex !== null && dragIndex !== idx) {
-                      moverItem(dragIndex, idx);
-                    }
-                    setDragIndex(null);
-                    setOverIndex(null);
-                  }}
-                  onDragEnd={() => {
-                    setDragIndex(null);
-                    setOverIndex(null);
-                  }}
+                  data-sort-idx={idx}
+                  onPointerDown={(e) =>
+                    iniciarDrag(e, {
+                      origem: 'faixa',
+                      deIdx: idx,
+                      pageId: id,
+                      rotulo,
+                      subtitulo,
+                      miniaturaUrl: info?.pagina.miniaturaUrl,
+                      somenteAlcaNoToque: !modoGradeOrdem,
+                    })
+                  }
                   className={[
-                    'shrink-0 w-28 rounded-lg border p-2 cursor-grab active:cursor-grabbing transition-all select-none',
-                    res ? 'bg-slate-50 border-dashed border-slate-300' : 'bg-slate-50 border-slate-200',
-                    isDragging ? 'opacity-45' : '',
-                    isOver ? 'border-[#1D4ED8] ring-2 ring-[#1D4ED8]/25 bg-[#EFF6FF]' : '',
+                    modoGradeOrdem ? 'w-full' : 'shrink-0 w-32',
+                    'relative rounded-lg border-2 p-2 cursor-grab active:cursor-grabbing transition-all select-none',
+                    res ? 'bg-slate-50 border-dashed border-slate-300' : 'bg-slate-50 border-slate-200 hover:border-[#1D4ED8]/50',
+                    isDragging ? 'opacity-35 scale-[0.97] border-dashed border-[#1D4ED8]' : '',
+                    isOver ? 'border-[#1D4ED8] ring-2 ring-[#1D4ED8]/30 bg-[#EFF6FF] scale-[1.03]' : '',
                   ].join(' ')}
                 >
-                  <div className="flex items-center justify-between mb-1.5">
+                  {isOver && (
+                    <div className="absolute -top-2.5 left-1/2 -translate-x-1/2 z-10 px-2 py-0.5 rounded bg-[#1D4ED8] text-white text-[10px] font-bold whitespace-nowrap shadow-xs">
+                      Soltar em {idx + 1}º
+                    </div>
+                  )}
+
+                  <div
+                    data-drag-handle
+                    className="flex items-center justify-between mb-1.5 touch-none"
+                    title="Segure e arraste para reordenar"
+                  >
                     <span className="inline-flex items-center gap-0.5 text-[12px] font-bold text-[#1D4ED8] font-mono tabular-nums">
-                      <GripVertical className="w-3.5 h-3.5 text-slate-400" />
+                      <GripVertical className="w-4 h-4 text-slate-400" />
                       {idx + 1}º
                     </span>
                     <button
                       type="button"
-                      draggable={false}
-                      onMouseDown={(e) => e.stopPropagation()}
                       onClick={(e) => {
                         e.stopPropagation();
                         if (res) {
@@ -546,21 +801,21 @@ export function Step3Selecionar({
                       }}
                       title="Remover esta página"
                       aria-label="Remover esta página"
-                      className="w-6 h-6 rounded hover:bg-red-100 text-slate-500 hover:text-red-600 flex items-center justify-center"
+                      className="w-6 h-6 rounded hover:bg-red-100 text-slate-500 hover:text-red-600 flex items-center justify-center cursor-pointer"
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
                   </div>
 
                   {res ? (
-                    <div className="aspect-[1/1.38] rounded border border-dashed border-slate-300 bg-white flex flex-col items-center justify-center p-2 text-center mb-1.5">
+                    <div className="aspect-[1/1.38] rounded border border-dashed border-slate-300 bg-white flex flex-col items-center justify-center p-2 text-center mb-1.5 pointer-events-none">
                       <CalendarClock className="w-5 h-5 text-slate-400 mb-1" />
                       <span className="text-[10px] font-semibold text-slate-600 line-clamp-3 leading-tight">
                         {res.titulo}
                       </span>
                     </div>
                   ) : (
-                    <div className="aspect-[1/1.38] rounded border border-slate-200 bg-white overflow-hidden mb-1.5">
+                    <div className="aspect-[1/1.38] rounded border border-slate-200 bg-white overflow-hidden mb-1.5 pointer-events-none">
                       <img
                         src={info!.pagina.miniaturaUrl}
                         alt={`${info!.catalogoNome} página ${info!.pagina.numeroPagina}`}
@@ -570,44 +825,60 @@ export function Step3Selecionar({
                     </div>
                   )}
 
-                  <p className="text-[11px] font-medium text-slate-700 truncate">
+                  <p className="text-[11px] font-semibold text-slate-800 truncate">
                     {res ? 'Reservada' : info!.catalogoNome}
                   </p>
-                  <div className="flex items-center justify-between mt-1">
-                    <span className="text-[11px] text-slate-500 tabular-nums">
-                      {res ? 'Futura' : `Pág. ${info!.pagina.numeroPagina}`}
-                    </span>
-                    <div className="flex items-center gap-0.5">
+                  <p className="text-[10.5px] text-slate-500 tabular-nums mb-1.5">
+                    {res ? 'Futura' : `Pág. orig. ${info!.pagina.numeroPagina}`}
+                  </p>
+
+                  {idsValidosSelecionados.length > 1 && (
+                    <div className="flex items-center justify-between gap-1 pt-1 border-t border-slate-200/80">
                       <button
                         type="button"
-                        draggable={false}
                         disabled={idx === 0}
-                        onMouseDown={(e) => e.stopPropagation()}
                         onClick={(e) => {
                           e.stopPropagation();
                           moverItem(idx, idx - 1);
                         }}
+                        title="Mover uma posição para trás"
                         aria-label="Mover para esquerda"
-                        className="p-0.5 rounded hover:bg-slate-200 disabled:opacity-30 text-slate-600"
+                        className="w-6 h-6 rounded border border-slate-200 bg-white hover:bg-[#EFF6FF] hover:border-[#1D4ED8] hover:text-[#1D4ED8] disabled:opacity-30 text-slate-700 flex items-center justify-center cursor-pointer shrink-0"
                       >
                         <ChevronLeft className="w-3.5 h-3.5" />
                       </button>
+
+                      <select
+                        value={idx}
+                        aria-label={`Posição da página ${rotulo}`}
+                        onChange={(e) => {
+                          e.stopPropagation();
+                          moverItem(idx, Number(e.target.value));
+                        }}
+                        className="flex-1 min-w-0 h-6 px-1 rounded border border-slate-200 bg-white text-[11px] font-bold text-slate-800 text-center tabular-nums cursor-pointer"
+                      >
+                        {idsValidosSelecionados.map((_, pos) => (
+                          <option key={pos} value={pos}>
+                            {pos + 1}º
+                          </option>
+                        ))}
+                      </select>
+
                       <button
                         type="button"
-                        draggable={false}
                         disabled={idx === idsValidosSelecionados.length - 1}
-                        onMouseDown={(e) => e.stopPropagation()}
                         onClick={(e) => {
                           e.stopPropagation();
                           moverItem(idx, idx + 1);
                         }}
+                        title="Mover uma posição para frente"
                         aria-label="Mover para direita"
-                        className="p-0.5 rounded hover:bg-slate-200 disabled:opacity-30 text-slate-600"
+                        className="w-6 h-6 rounded border border-slate-200 bg-white hover:bg-[#EFF6FF] hover:border-[#1D4ED8] hover:text-[#1D4ED8] disabled:opacity-30 text-slate-700 flex items-center justify-center cursor-pointer shrink-0"
                       >
                         <ChevronRight className="w-3.5 h-3.5" />
                       </button>
                     </div>
-                  </div>
+                  )}
                 </div>
               );
             })}
@@ -832,13 +1103,38 @@ export function Step3Selecionar({
                     const numeroOrdem = ordemPorId.get(pag.id);
                     const marcada = numeroOrdem !== undefined;
 
+                    const idxOrdem = numeroOrdem !== undefined ? numeroOrdem - 1 : -1;
+                    const gridDragging =
+                      marcada && dragAtivo?.origem === 'grade' && dragAtivo.deIdx === idxOrdem;
+                    const gridOver =
+                      marcada &&
+                      dragAtivo?.origem === 'grade' &&
+                      dragAtivo.paraIdx === idxOrdem &&
+                      dragAtivo.deIdx !== idxOrdem;
+
                     return (
                       <div
                         key={pag.id}
                         role="button"
                         tabIndex={0}
                         aria-pressed={marcada}
-                        onClick={() => onAlternarPagina(pag.id)}
+                        data-grid-selected-idx={marcada ? idxOrdem : undefined}
+                        onPointerDown={(e) => {
+                          if (!marcada || idsValidosSelecionados.length < 2) return;
+                          iniciarDrag(e, {
+                            origem: 'grade',
+                            deIdx: idxOrdem,
+                            pageId: pag.id,
+                            rotulo: `Pág. ${pag.numeroPagina}`,
+                            subtitulo: cat.nomeExibicao,
+                            miniaturaUrl: pag.miniaturaUrl,
+                            somenteAlcaNoToque: true,
+                          });
+                        }}
+                        onClick={() => {
+                          if (suprimirCliqueGridRef.current) return;
+                          onAlternarPagina(pag.id);
+                        }}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter' || e.key === ' ') {
                             e.preventDefault();
@@ -846,12 +1142,22 @@ export function Step3Selecionar({
                           }
                         }}
                         className={[
-                          'group relative text-left rounded-xl border-2 p-2 transition-colors select-none cursor-pointer flex flex-col justify-between focus-visible:outline-2 focus-visible:outline-[#1D4ED8]',
+                          'group relative text-left rounded-xl border-2 p-2 transition-all select-none flex flex-col justify-between focus-visible:outline-2 focus-visible:outline-[#1D4ED8]',
+                          marcada && idsValidosSelecionados.length > 1
+                            ? 'cursor-grab active:cursor-grabbing'
+                            : 'cursor-pointer',
                           marcada
                             ? 'border-[#1D4ED8] bg-[#EFF6FF]'
                             : 'border-slate-200 bg-white hover:border-[#1D4ED8]/60',
+                          gridDragging ? 'opacity-40 border-dashed scale-[0.97]' : '',
+                          gridOver ? 'ring-2 ring-[#1D4ED8]/40 scale-[1.03]' : '',
                         ].join(' ')}
                       >
+                        {gridOver && (
+                          <div className="absolute -top-2.5 left-1/2 -translate-x-1/2 z-20 px-2 py-0.5 rounded bg-[#1D4ED8] text-white text-[10.5px] font-bold whitespace-nowrap shadow-xs">
+                            Soltar em {numeroOrdem}º
+                          </div>
+                        )}
                         <div className="relative aspect-[1/1.41] rounded-lg overflow-hidden border border-slate-200 bg-slate-50">
                           <img
                             src={pag.miniaturaUrl}
@@ -955,26 +1261,65 @@ export function Step3Selecionar({
                           >
                             Página {pag.numeroPagina}
                           </p>
-                          <div
-                            className={[
-                              'w-full min-h-[34px] rounded-lg text-[12.5px] font-semibold flex items-center justify-center gap-1 transition-colors',
-                              marcada
-                                ? 'bg-[#1D4ED8] text-white'
-                                : 'bg-slate-100 text-slate-700 group-hover:bg-[#EFF6FF] group-hover:text-[#1D4ED8]',
-                            ].join(' ')}
-                          >
-                            {marcada ? (
-                              <>
-                                <Check className="w-3.5 h-3.5" strokeWidth={2.75} />
-                                <span>Selecionada</span>
-                              </>
-                            ) : (
-                              <>
-                                <Plus className="w-3.5 h-3.5" />
-                                <span>Selecionar</span>
-                              </>
-                            )}
-                          </div>
+                          {marcada && idsValidosSelecionados.length > 1 ? (
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={idxOrdem <= 0}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  moverItem(idxOrdem, idxOrdem - 1);
+                                }}
+                                title="Mover para posição anterior"
+                                aria-label="Mover para posição anterior"
+                                className="w-8 min-h-[34px] rounded-lg border border-[#1D4ED8]/40 bg-white hover:bg-blue-100 disabled:opacity-35 text-[#1D4ED8] flex items-center justify-center cursor-pointer shrink-0"
+                              >
+                                <ChevronLeft className="w-4 h-4" />
+                              </button>
+                              <div
+                                data-drag-handle
+                                className="flex-1 min-w-0 min-h-[34px] px-1 rounded-lg bg-[#1D4ED8] text-white text-[12px] font-semibold flex items-center justify-center gap-1 touch-none"
+                                title="Clique para desmarcar ou arraste para reordenar"
+                              >
+                                <Check className="w-3.5 h-3.5 shrink-0" strokeWidth={2.75} />
+                                <span className="truncate">{numeroOrdem}º</span>
+                              </div>
+                              <button
+                                type="button"
+                                disabled={idxOrdem >= idsValidosSelecionados.length - 1}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  moverItem(idxOrdem, idxOrdem + 1);
+                                }}
+                                title="Mover para próxima posição"
+                                aria-label="Mover para próxima posição"
+                                className="w-8 min-h-[34px] rounded-lg border border-[#1D4ED8]/40 bg-white hover:bg-blue-100 disabled:opacity-35 text-[#1D4ED8] flex items-center justify-center cursor-pointer shrink-0"
+                              >
+                                <ChevronRight className="w-4 h-4" />
+                              </button>
+                            </div>
+                          ) : (
+                            <div
+                              className={[
+                                'w-full min-h-[34px] rounded-lg text-[12.5px] font-semibold flex items-center justify-center gap-1 transition-colors',
+                                marcada
+                                  ? 'bg-[#1D4ED8] text-white'
+                                  : 'bg-slate-100 text-slate-700 group-hover:bg-[#EFF6FF] group-hover:text-[#1D4ED8]',
+                              ].join(' ')}
+                            >
+                              {marcada ? (
+                                <>
+                                  <Check className="w-3.5 h-3.5" strokeWidth={2.75} />
+                                  <span>Selecionada</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Plus className="w-3.5 h-3.5" />
+                                  <span>Selecionar</span>
+                                </>
+                              )}
+                            </div>
+                          )}
                         </div>
                       </div>
                     );
@@ -1007,6 +1352,34 @@ export function Step3Selecionar({
           <ArrowRight className="w-5 h-5" />
         </button>
       </div>
+
+      {/* Cartão flutuante acompanhando o cursor durante o arraste */}
+      {dragAtivo && (
+        <div
+          className="fixed z-50 pointer-events-none -translate-x-1/2 -translate-y-1/2 w-32 rounded-xl border-2 border-[#1D4ED8] bg-white p-2 shadow-xl"
+          style={{ left: dragAtivo.x, top: dragAtivo.y }}
+        >
+          <div className="flex items-center justify-between text-[11px] font-bold text-[#1D4ED8] mb-1 tabular-nums">
+            <span>{dragAtivo.deIdx + 1}º → {dragAtivo.paraIdx + 1}º</span>
+            <GripVertical className="w-3.5 h-3.5" />
+          </div>
+          {dragAtivo.miniaturaUrl ? (
+            <div className="aspect-[1/1.35] rounded border border-slate-200 overflow-hidden bg-slate-50 mb-1">
+              <img
+                src={dragAtivo.miniaturaUrl}
+                alt=""
+                className="w-full h-full object-cover"
+              />
+            </div>
+          ) : (
+            <div className="aspect-[1/1.35] rounded border border-dashed border-slate-300 bg-slate-50 flex items-center justify-center mb-1">
+              <CalendarClock className="w-5 h-5 text-slate-400" />
+            </div>
+          )}
+          <p className="text-[11px] font-bold text-slate-900 truncate">{dragAtivo.rotulo}</p>
+          <p className="text-[10px] text-slate-500 truncate">{dragAtivo.subtitulo}</p>
+        </div>
+      )}
 
       {/* Modal para ampliar e marcar/desmarcar a página */}
       {paginaAmpliada && (() => {

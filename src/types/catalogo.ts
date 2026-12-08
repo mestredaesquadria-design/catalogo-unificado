@@ -30,6 +30,8 @@ export type TipoAcaoAssistente =
   | 'limpar_selecao'
   | 'alternar_pagina'
   | 'reordenar_paginas'
+  | 'mover_pagina'
+  | 'trocar_paginas'
   | 'adicionar_pagina_reservada'
   | 'atualizar_perfil_pagina'
   | 'remover_duplicados'
@@ -59,7 +61,12 @@ export interface AcaoAssistente {
   aplicarEmTodas?: boolean;
   incluir?: boolean;
   ordemIds?: string[];
-  criterioOrdem?: 'alfabetica' | 'catalogo' | 'inverter';
+  criterioOrdem?: 'alfabetica' | 'catalogo' | 'inverter' | 'original';
+  posicaoOrigem?: number;
+  posicaoDestino?: number;
+  modoMovimento?: 'inicio' | 'fim' | 'subir' | 'descer' | 'antes_de' | 'depois_de' | 'posicao';
+  deslocamento?: number;
+  paginaReferenciaId?: string;
   titulo?: string;
   observacao?: string;
   perfil?: string;

@@ -18,6 +18,7 @@ import { PreviewCatalogoModal } from './components/PreviewCatalogoModal';
 import { ImportarPaginasPdfModal } from './components/ImportarPaginasPdfModal';
 import { CapturarPrintModal } from './components/CapturarPrintModal';
 import { UnificarCatalogosModal } from './components/UnificarCatalogosModal';
+import { ManualUsoModal } from './components/ManualUsoModal';
 import type { AreaNormalizada } from './components/PageCanvasEditor';
 import {
   anexarPdfsBytes,
@@ -54,6 +55,8 @@ import {
   RODAPE_PADRAO,
   SELO_CODIGO_PADRAO,
   calcularAlturaCabecalhoPct,
+  calcularQuantidadePaginasSumario,
+  formatarTextoRodape,
   inferirLinhaDoCatalogo,
   limparNomeLinha,
   montarCatalogoGeralPdf,
@@ -225,6 +228,7 @@ export default function App() {
   const [resultado, setResultado] = useState<ResultadoGeracao | null>(null);
   const [salvos, setSalvos] = useState<CatalogoSalvoResumo[]>([]);
   const [historicoAberto, setHistoricoAberto] = useState(false);
+  const [manualAberto, setManualAberto] = useState(false);
   const [avisoToast, setAvisoToast] = useState<string | null>(null);
 
   // Assistente Virtual (IA)
@@ -2733,19 +2737,87 @@ export default function App() {
   };
 
   // --- PASSO 3: SELECIONAR PÁGINAS + PÁGINAS RESERVADAS ---
+  const sanitizarOrdemSelecionada = useCallback(
+    (
+      ids: string[],
+      catsLista: CatalogoImportado[] = catalogos,
+      resLista: PaginaReservada[] = paginasReservadas,
+    ): string[] => {
+      const resSet = new Set(resLista.map((r) => r.id));
+      const pagSet = new Set<string>();
+      for (const c of catsLista) {
+        for (const p of c.paginas) pagSet.add(p.id);
+      }
+      const vistos = new Set<string>();
+      const limpa: string[] = [];
+      for (const id of ids) {
+        if (!id || vistos.has(id)) continue;
+        if (resSet.has(id) || pagSet.has(id)) {
+          vistos.add(id);
+          limpa.push(id);
+        }
+      }
+      return limpa;
+    },
+    [catalogos, paginasReservadas],
+  );
+
+  const persistirOrdemImediata = useCallback(
+    (
+      novaOrdem: string[],
+      catsLista: CatalogoImportado[] = catalogos,
+      resLista: PaginaReservada[] = paginasReservadas,
+      identMapa: Record<string, DadosIdentificacaoPagina> = identificacoes,
+    ) => {
+      if (!rascunhoHidratadoRef.current) return;
+      void salvarRascunhoSessao({
+        formato,
+        tituloCatalogo,
+        catalogos: catsLista,
+        idsSelecionados: novaOrdem,
+        paginasReservadas: resLista,
+        identificacoes: identMapa,
+        edicoesPorPagina,
+      });
+    },
+    [catalogos, edicoesPorPagina, formato, identificacoes, paginasReservadas, tituloCatalogo],
+  );
+
+  const handleReordenarSelecionadas = useCallback(
+    (novaOrdem: string[], aviso?: string) => {
+      const limpa = sanitizarOrdemSelecionada(novaOrdem);
+      setIdsSelecionados(limpa);
+      setAnaliseOrdem((prev) =>
+        prev ? { ...prev, foraDeOrdem: false, motivoOrdem: '' } : null,
+      );
+      persistirOrdemImediata(limpa);
+      if (aviso) mostrarAviso(aviso);
+    },
+    [mostrarAviso, persistirOrdemImediata, sanitizarOrdemSelecionada],
+  );
+
   const handleAlternarPagina = (pageId: string) => {
-    setIdsSelecionados((prev) =>
-      prev.includes(pageId) ? prev.filter((id) => id !== pageId) : [...prev, pageId],
-    );
+    setIdsSelecionados((prev) => {
+      const base = sanitizarOrdemSelecionada(prev);
+      const next = base.includes(pageId)
+        ? base.filter((id) => id !== pageId)
+        : sanitizarOrdemSelecionada([...base, pageId]);
+      persistirOrdemImediata(next);
+      return next;
+    });
     setAnaliseOrdem(null);
   };
 
   const handleMarcarPaginas = (pageIds: string[]) => {
     if (pageIds.length === 0) return;
     setIdsSelecionados((prev) => {
-      const set = new Set(prev);
+      const base = sanitizarOrdemSelecionada(prev);
+      const set = new Set(base);
       const novas = pageIds.filter((id) => !set.has(id));
-      return novas.length > 0 ? [...prev, ...novas] : prev;
+      if (novas.length === 0) return base;
+      const next = sanitizarOrdemSelecionada([...base, ...novas]);
+      persistirOrdemImediata(next);
+      return next;
     });
     setAnaliseOrdem(null);
   };
@@ -2758,53 +2830,65 @@ export default function App() {
       catalogoRotulo: 'Página reservada',
       observacao,
     };
-    setPaginasReservadas((prev) => [...prev, nova]);
-    setIdsSelecionados((prev) => [...prev, id]);
-    setIdentificacoes((prev) => ({
-      ...prev,
+    const novasRes = [...paginasReservadas, nova];
+    const novaOrdem = [...sanitizarOrdemSelecionada(idsSelecionados), id];
+    const novasIdent: Record<string, DadosIdentificacaoPagina> = {
+      ...identificacoes,
       [id]: {
         status: 'manual',
         perfil: titulo,
         linhaManualCompleta: '',
         usarLinhaManual: false,
       },
-    }));
+    };
+    setPaginasReservadas(novasRes);
+    setIdsSelecionados(novaOrdem);
+    setIdentificacoes(novasIdent);
+    persistirOrdemImediata(novaOrdem, catalogos, novasRes, novasIdent);
     mostrarAviso(`Página reservada "${titulo}" adicionada.`);
   };
 
   const handleRemoverPaginaReservada = (id: string) => {
-    setPaginasReservadas((prev) => prev.filter((r) => r.id !== id));
-    setIdsSelecionados((prev) => prev.filter((item) => item !== id));
+    const novasRes = paginasReservadas.filter((r) => r.id !== id);
+    const novaOrdem = idsSelecionados.filter((item) => item !== id);
+    setPaginasReservadas(novasRes);
+    setIdsSelecionados(novaOrdem);
     setAnaliseOrdem(null);
+    persistirOrdemImediata(novaOrdem, catalogos, novasRes);
   };
 
   const handleSelecionarTodas = () => {
-    const reservadasIds = idsSelecionados.filter((id) => id.startsWith('res::'));
-    const todosCat = catalogos.flatMap((c) => c.paginas.map((p) => p.id));
-    setIdsSelecionados([...todosCat, ...reservadasIds]);
+    // Mantém a ordem já escolhida pelo usuário e apenas acrescenta as páginas ainda não marcadas
+    const atuais = sanitizarOrdemSelecionada(idsSelecionados);
+    const jaMarcadas = new Set(atuais);
+    const restantes = catalogos
+      .flatMap((c) => c.paginas.map((p) => p.id))
+      .filter((id) => !jaMarcadas.has(id));
+    const next = [...atuais, ...restantes];
+    setIdsSelecionados(next);
     setAnaliseOrdem(null);
+    persistirOrdemImediata(next);
   };
 
   const handleSelecionarCatalogo = (catalogoId: string) => {
     const cat = catalogos.find((c) => c.id === catalogoId);
     if (!cat) return;
     const idsCat = cat.paginas.map((p) => p.id);
-    const todasMarcadas = idsCat.every((id) => idsSelecionados.includes(id));
-    if (todasMarcadas) {
-      setIdsSelecionados((prev) => prev.filter((id) => !idsCat.includes(id)));
-    } else {
-      setIdsSelecionados((prev) => {
-        const set = new Set(prev);
-        const adicionadas = idsCat.filter((id) => !set.has(id));
-        return [...prev, ...adicionadas];
-      });
-    }
+    const idsCatSet = new Set(idsCat);
+    const atuais = sanitizarOrdemSelecionada(idsSelecionados);
+    const todasMarcadas = idsCat.every((id) => atuais.includes(id));
+    const next = todasMarcadas
+      ? atuais.filter((id) => !idsCatSet.has(id))
+      : [...atuais, ...idsCat.filter((id) => !atuais.includes(id))];
+    setIdsSelecionados(next);
     setAnaliseOrdem(null);
+    persistirOrdemImediata(next);
   };
 
   const handleLimparSelecao = () => {
     setIdsSelecionados([]);
     setAnaliseOrdem(null);
+    persistirOrdemImediata([]);
   };
 
   // --- PASSO 4: IDENTIFICAÇÃO AUTOMÁTICA ---
@@ -3119,11 +3203,21 @@ export default function App() {
   };
 
   const handleAplicarOrdemSugerida = (novaOrdem: string[]) => {
-    setIdsSelecionados(novaOrdem);
-    setAnaliseOrdem((prev) =>
-      prev ? { ...prev, foraDeOrdem: false, motivoOrdem: '' } : null,
+    const atuais = sanitizarOrdemSelecionada(idsSelecionados);
+    const setAtual = new Set(atuais);
+    const filtrada: string[] = [];
+    const vistos = new Set<string>();
+    for (const id of novaOrdem) {
+      if (setAtual.has(id) && !vistos.has(id)) {
+        vistos.add(id);
+        filtrada.push(id);
+      }
+    }
+    const faltantes = atuais.filter((id) => !vistos.has(id));
+    handleReordenarSelecionadas(
+      [...filtrada, ...faltantes],
+      'Páginas organizadas na ordem sugerida.',
     );
-    mostrarAviso('Páginas organizadas na ordem sugerida.');
   };
 
   const handleAplicarLinhaPaginas = (nomeLinha: string, pageIdsAlvo?: string[]) => {
@@ -3184,8 +3278,10 @@ export default function App() {
   };
 
   // --- GERAR PDF FINAL ---
-  const handleGerarCatalogo = async () => {
-    if (!modelo || idsSelecionados.length === 0) return;
+  const handleGerarCatalogo = async (idsOverride?: string[]) => {
+    const ordemBase = Array.isArray(idsOverride) ? idsOverride : idsSelecionados;
+    const ordemFinal = sanitizarOrdemSelecionada(ordemBase, catalogos, paginasReservadas);
+    if (!modelo || ordemFinal.length === 0) return;
     setErroGeracao(null);
     setGerandoPdf(true);
     setProgressoGeracao({ mensagem: 'Iniciando montagem...', percentual: 5 });
@@ -3198,11 +3294,19 @@ export default function App() {
         setModelo(modeloPersistido);
       }
 
-      const mapaCats = new Map(catalogos.map((c) => [c.id, c]));
+      const mapaPaginas = new Map<
+        string,
+        { cat: CatalogoImportado; pag: CatalogoImportado['paginas'][number] }
+      >();
+      for (const c of catalogos) {
+        for (const p of c.paginas) {
+          mapaPaginas.set(p.id, { cat: c, pag: p });
+        }
+      }
       const mapaRes = new Map(paginasReservadas.map((r) => [r.id, r]));
 
       const itens: ItemMontagemPagina[] = [];
-      for (const id of idsSelecionados) {
+      for (const id of ordemFinal) {
         const res = mapaRes.get(id);
         if (res) {
           const dados = identificacoes[id];
@@ -3220,9 +3324,9 @@ export default function App() {
           });
           continue;
         }
-        const [catId, numStr] = id.split('::');
-        const cat = mapaCats.get(catId);
-        if (!cat) continue;
+        const encontrado = mapaPaginas.get(id);
+        if (!encontrado) continue;
+        const { cat, pag } = encontrado;
         const dados = identificacoes[id];
         const catNome = cat.nomeExibicao.trim() || cat.nomeArquivo;
         const linhaLimpaManual =
@@ -3231,7 +3335,7 @@ export default function App() {
           pageId: id,
           catalogoId: cat.id,
           catalogoNome: catNome,
-          numeroPaginaOriginal: Number(numStr) || 1,
+          numeroPaginaOriginal: pag.numeroPagina,
           perfil: dados?.perfil?.trim() ?? '',
           linha: linhaLimpaManual
             ? ''
@@ -3240,6 +3344,11 @@ export default function App() {
           usarLinhaManual: Boolean(dados?.usarLinhaManual),
           ehReservada: false,
         });
+      }
+
+      if (itens.length === 0) {
+        setErroGeracao('Nenhuma página válida selecionada para gerar o catálogo.');
+        return;
       }
 
       const nomeFinal = tituloCatalogo.trim() || nomePadraoCatalogo();
@@ -3274,7 +3383,7 @@ export default function App() {
         alturaCabecalhoPct: calcularAlturaCabecalhoPct(modeloPersistido, formato),
         historicoModelos: historicoModelosAberto,
         formato,
-        idsSelecionados,
+        idsSelecionados: ordemFinal,
         identificacoes,
         paginasReservadas,
         edicoesPorPagina,
@@ -3546,45 +3655,54 @@ export default function App() {
         totalPaginas: c.totalPaginas,
         pageIds: c.paginas.map((p) => p.id),
       })),
-      paginasSelecionadas: idsSelecionados.map((id, idx) => {
-        const res = mapaRes.get(id);
-        if (res) {
+      paginasSelecionadas: (() => {
+        const qtdSum = modelo
+          ? calcularQuantidadePaginasSumario(idsSelecionados.length, modelo, formato)
+          : Math.max(1, Math.ceil(Math.max(1, idsSelecionados.length) / 24));
+        const offsetFinal = (modelo ? 1 : 0) + qtdSum;
+        return idsSelecionados.map((id, idx) => {
+          const paginaFinal = offsetFinal + idx + 1;
+          const res = mapaRes.get(id);
+          if (res) {
+            return {
+              pageId: id,
+              ordem: idx + 1,
+              paginaFinal,
+              ehReservada: true,
+              catalogoNome: res.catalogoRotulo || 'Página reservada',
+              paginaOriginal: 0,
+              perfil: identificacoes[id]?.perfil || res.titulo,
+              linha: identificacoes[id]?.linha || '',
+              usarLinhaManual: Boolean(identificacoes[id]?.usarLinhaManual),
+              linhaManualCompleta: identificacoes[id]?.linhaManualCompleta || '',
+            };
+          }
+          const [catId, numStr] = id.split('::');
+          const cat = mapaCats.get(catId);
+          const pagObj = cat?.paginas.find((p) => p.id === id);
+          const pagNum = pagObj?.numeroPagina ?? (Number(numStr) || 1);
+          const dados = identificacoes[id];
+          const nomeCat = cat?.nomeExibicao ?? 'Catálogo';
           return {
             pageId: id,
             ordem: idx + 1,
-            ehReservada: true,
-            catalogoNome: res.catalogoRotulo || 'Página reservada',
-            paginaOriginal: 0,
-            perfil: identificacoes[id]?.perfil || res.titulo,
-            linha: identificacoes[id]?.linha || '',
-            usarLinhaManual: Boolean(identificacoes[id]?.usarLinhaManual),
-            linhaManualCompleta: identificacoes[id]?.linhaManualCompleta || '',
+            paginaFinal,
+            ehReservada: false,
+            catalogoNome: nomeCat,
+            paginaOriginal: pagNum,
+            perfil: dados?.perfil ?? '',
+            linha: dados?.linha ?? inferirLinhaDoCatalogo(nomeCat),
+            status: dados?.status ?? 'pendente',
+            usarLinhaManual: Boolean(dados?.usarLinhaManual),
+            linhaManualCompleta: dados?.linhaManualCompleta ?? '',
+            estaBorrada: Boolean(pagObj?.estaBorrada),
+            temVermelhoBorrado: Boolean(pagObj?.temVermelhoBorrado),
+            nitidezCorrigida: Boolean(pagObj?.nitidezCorrigida),
+            temMarcaDagua: Boolean(pagObj?.temMarcaDagua),
+            marcaDaguaRemovida: Boolean(pagObj?.marcaDaguaRemovida),
           };
-        }
-        const [catId, numStr] = id.split('::');
-        const cat = mapaCats.get(catId);
-        const pagNum = Number(numStr) || 1;
-        const pagObj = cat?.paginas.find((p) => p.numeroPagina === pagNum);
-        const dados = identificacoes[id];
-        const nomeCat = cat?.nomeExibicao ?? 'Catálogo';
-        return {
-          pageId: id,
-          ordem: idx + 1,
-          ehReservada: false,
-          catalogoNome: nomeCat,
-          paginaOriginal: pagNum,
-          perfil: dados?.perfil ?? '',
-          linha: dados?.linha ?? inferirLinhaDoCatalogo(nomeCat),
-          status: dados?.status ?? 'pendente',
-          usarLinhaManual: Boolean(dados?.usarLinhaManual),
-          linhaManualCompleta: dados?.linhaManualCompleta ?? '',
-          estaBorrada: Boolean(pagObj?.estaBorrada),
-          temVermelhoBorrado: Boolean(pagObj?.temVermelhoBorrado),
-          nitidezCorrigida: Boolean(pagObj?.nitidezCorrigida),
-          temMarcaDagua: Boolean(pagObj?.temMarcaDagua),
-          marcaDaguaRemovida: Boolean(pagObj?.marcaDaguaRemovida),
-        };
-      }),
+        });
+      })(),
       totalPerfisPendentes,
       perfisRepetidos: duplicadosAtuais.map((d) => ({
         perfil: d.perfil,
@@ -4476,10 +4594,17 @@ export default function App() {
         case 'selecionar_todas_paginas': {
           const todosIds = catsCorrentes.flatMap((c) => c.paginas.map((p) => p.id));
           if (todosIds.length > 0) {
-            const reservadasIds = ordemCorrente.filter((id) => id.startsWith('res::'));
-            ordemCorrente = [...todosIds, ...reservadasIds];
+            const atuais = sanitizarOrdemSelecionada(
+              ordemCorrente,
+              catsCorrentes,
+              paginasReservadas,
+            );
+            const setAtuais = new Set(atuais);
+            const restantes = todosIds.filter((id) => !setAtuais.has(id));
+            ordemCorrente = [...atuais, ...restantes];
             setIdsSelecionados(ordemCorrente);
             setAnaliseOrdem(null);
+            persistirOrdemImediata(ordemCorrente, catsCorrentes, paginasReservadas, identCorrentes);
             realizadas.push(
               `Todas as ${todosIds.length} ${todosIds.length === 1 ? 'página selecionada' : 'páginas selecionadas'}`,
             );
@@ -4517,16 +4642,150 @@ export default function App() {
           break;
         }
 
+        case 'mover_pagina': {
+          if (ordemCorrente.length < 2) break;
+          const total = ordemCorrente.length;
+          const resolverNaOrdem = (ref?: string | null, pos1?: number): string | null => {
+            if (ref) {
+              const r = resolverPageIdRef(ref);
+              if (r && ordemCorrente.includes(r)) return r;
+            }
+            if (typeof pos1 === 'number' && Number.isFinite(pos1)) {
+              const i = Math.max(1, Math.min(total, Math.round(pos1))) - 1;
+              return ordemCorrente[i] ?? null;
+            }
+            return null;
+          };
+
+          // Suporta mover 1 página ou um bloco de várias páginas
+          const idsMover: string[] = [];
+          const vistosMover = new Set<string>();
+          if (Array.isArray(acao.pageIds) && acao.pageIds.length > 0) {
+            for (const raw of acao.pageIds) {
+              const pid = resolverNaOrdem(raw);
+              if (pid && !vistosMover.has(pid)) {
+                vistosMover.add(pid);
+                idsMover.push(pid);
+              }
+            }
+          } else {
+            const unico =
+              resolverNaOrdem(acao.pageId, acao.posicaoOrigem) ??
+              (foco?.pageId && ordemCorrente.includes(foco.pageId) ? foco.pageId : null);
+            if (unico) {
+              vistosMover.add(unico);
+              idsMover.push(unico);
+            }
+          }
+          if (idsMover.length === 0) break;
+
+          const primeiroIdx = ordemCorrente.indexOf(idsMover[0]);
+          const restantes = ordemCorrente.filter((id) => !vistosMover.has(id));
+          const modo =
+            acao.modoMovimento ??
+            (typeof acao.posicaoDestino === 'number'
+              ? 'posicao'
+              : acao.paginaReferenciaId
+                ? 'antes_de'
+                : undefined);
+          if (!modo) break;
+
+          const passo = Math.max(1, Math.round(Number(acao.deslocamento) || 1));
+          let inserirEm = primeiroIdx;
+          if (modo === 'inicio') {
+            inserirEm = 0;
+          } else if (modo === 'fim') {
+            inserirEm = restantes.length;
+          } else if (modo === 'subir') {
+            inserirEm = Math.max(0, primeiroIdx - passo);
+          } else if (modo === 'descer') {
+            inserirEm = Math.min(restantes.length, primeiroIdx + passo);
+          } else if (modo === 'posicao') {
+            const dest = Math.round(Number(acao.posicaoDestino) || 1);
+            inserirEm = Math.max(0, Math.min(restantes.length, dest - 1));
+          } else if (modo === 'antes_de' || modo === 'depois_de') {
+            const refId = resolverNaOrdem(acao.paginaReferenciaId, acao.posicaoDestino);
+            if (!refId || vistosMover.has(refId)) break;
+            const idxRef = restantes.indexOf(refId);
+            if (idxRef < 0) break;
+            inserirEm = modo === 'antes_de' ? idxRef : idxRef + 1;
+          }
+
+          const nova = [
+            ...restantes.slice(0, inserirEm),
+            ...idsMover,
+            ...restantes.slice(inserirEm),
+          ];
+          const mudou = nova.some((id, i) => id !== ordemCorrente[i]);
+          ordemCorrente = nova;
+          setIdsSelecionados(nova);
+          setAnaliseOrdem((prev) =>
+            prev ? { ...prev, foraDeOrdem: false, motivoOrdem: '' } : null,
+          );
+          persistirOrdemImediata(nova, catsCorrentes, paginasReservadas, identCorrentes);
+          if (mudou) {
+            realizadas.push(
+              idsMover.length === 1
+                ? `Página movida para a ${inserirEm + 1}ª posição`
+                : `${idsMover.length} páginas movidas para a ${inserirEm + 1}ª posição`,
+            );
+          }
+          break;
+        }
+
+        case 'trocar_paginas': {
+          if (ordemCorrente.length < 2) break;
+          const total = ordemCorrente.length;
+          const idxDe = (ref?: string | null, pos1?: number): number => {
+            if (ref) {
+              const r = resolverPageIdRef(ref);
+              if (r) {
+                const i = ordemCorrente.indexOf(r);
+                if (i >= 0) return i;
+              }
+            }
+            if (typeof pos1 === 'number' && Number.isFinite(pos1)) {
+              const i = Math.round(pos1) - 1;
+              if (i >= 0 && i < total) return i;
+            }
+            return -1;
+          };
+
+          const a = idxDe(acao.pageId ?? foco?.pageId ?? null, acao.posicaoOrigem);
+          const b = idxDe(acao.paginaReferenciaId, acao.posicaoDestino);
+          if (a < 0 || b < 0 || a === b) break;
+
+          const nova = [...ordemCorrente];
+          [nova[a], nova[b]] = [nova[b], nova[a]];
+          ordemCorrente = nova;
+          setIdsSelecionados(nova);
+          setAnaliseOrdem((prev) =>
+            prev ? { ...prev, foraDeOrdem: false, motivoOrdem: '' } : null,
+          );
+          persistirOrdemImediata(nova, catsCorrentes, paginasReservadas, identCorrentes);
+          realizadas.push(`Posições ${a + 1}ª e ${b + 1}ª trocadas`);
+          break;
+        }
+
         case 'reordenar_paginas': {
           if (ordemCorrente.length < 2) break;
           if (Array.isArray(acao.ordemIds) && acao.ordemIds.length > 0) {
             const setAtual = new Set(ordemCorrente);
-            const filtrada = acao.ordemIds.filter((id) => setAtual.has(id));
-            const faltantes = ordemCorrente.filter((id) => !filtrada.includes(id));
+            const vistos = new Set<string>();
+            const filtrada: string[] = [];
+            for (const rawId of acao.ordemIds) {
+              const id = setAtual.has(rawId) ? rawId : resolverPageIdRef(rawId);
+              if (id && setAtual.has(id) && !vistos.has(id)) {
+                vistos.add(id);
+                filtrada.push(id);
+              }
+            }
+            const faltantes = ordemCorrente.filter((id) => !vistos.has(id));
             const nova = [...filtrada, ...faltantes];
             ordemCorrente = nova;
             setIdsSelecionados(nova);
             setAnaliseOrdem((prev) => (prev ? { ...prev, foraDeOrdem: false } : null));
+            persistirOrdemImediata(nova, catsCorrentes, paginasReservadas, identCorrentes);
             realizadas.push('Ordem das páginas atualizada');
           } else if (acao.criterioOrdem === 'alfabetica') {
             const mapaRes = new Map(paginasReservadas.map((r) => [r.id, r]));
@@ -4541,31 +4800,42 @@ export default function App() {
             ordemCorrente = nova;
             setIdsSelecionados(nova);
             setAnaliseOrdem((prev) => (prev ? { ...prev, foraDeOrdem: false } : null));
+            persistirOrdemImediata(nova, catsCorrentes, paginasReservadas, identCorrentes);
             realizadas.push('Páginas organizadas em ordem alfabética');
-          } else if (acao.criterioOrdem === 'catalogo') {
+          } else if (acao.criterioOrdem === 'catalogo' || acao.criterioOrdem === 'original') {
             const mapaCatNome = new Map(catsCorrentes.map((c) => [c.id, c.nomeExibicao]));
+            const mapaCatIdx = new Map(catsCorrentes.map((c, i) => [c.id, i]));
             const nova = [...ordemCorrente].sort((a, b) => {
               if (a.startsWith('res::') && !b.startsWith('res::')) return 1;
               if (!a.startsWith('res::') && b.startsWith('res::')) return -1;
               const [catA, numA] = a.split('::');
               const [catB, numB] = b.split('::');
-              const cmpCat = (mapaCatNome.get(catA) ?? '').localeCompare(
-                mapaCatNome.get(catB) ?? '',
-                'pt-BR',
-                { sensitivity: 'base' },
-              );
+              const cmpCat =
+                acao.criterioOrdem === 'original'
+                  ? (mapaCatIdx.get(catA) ?? 0) - (mapaCatIdx.get(catB) ?? 0)
+                  : (mapaCatNome.get(catA) ?? '').localeCompare(
+                      mapaCatNome.get(catB) ?? '',
+                      'pt-BR',
+                      { sensitivity: 'base' },
+                    );
               if (cmpCat !== 0) return cmpCat;
               return (Number(numA) || 0) - (Number(numB) || 0);
             });
             ordemCorrente = nova;
             setIdsSelecionados(nova);
             setAnaliseOrdem((prev) => (prev ? { ...prev, foraDeOrdem: false } : null));
-            realizadas.push('Páginas agrupadas por catálogo');
+            persistirOrdemImediata(nova, catsCorrentes, paginasReservadas, identCorrentes);
+            realizadas.push(
+              acao.criterioOrdem === 'original'
+                ? 'Ordem original das páginas restaurada'
+                : 'Páginas agrupadas por catálogo',
+            );
           } else if (acao.criterioOrdem === 'inverter') {
             const nova = [...ordemCorrente].reverse();
             ordemCorrente = nova;
             setIdsSelecionados(nova);
             setAnaliseOrdem(null);
+            persistirOrdemImediata(nova, catsCorrentes, paginasReservadas, identCorrentes);
             realizadas.push('Ordem das páginas invertida');
           }
           break;
@@ -4717,7 +4987,7 @@ export default function App() {
         case 'gerar_catalogo_pdf': {
           if (!modelo || ordemCorrente.length === 0) break;
           irParaEtapa('gerar');
-          await handleGerarCatalogo();
+          await handleGerarCatalogo(ordemCorrente);
           realizadas.push('Catálogo geral em PDF gerado');
           break;
         }
@@ -4930,6 +5200,7 @@ export default function App() {
         onVoltar={handleVoltarGlobal}
         onIrParaEtapa={navegarParaEtapa}
         onAbrirHistorico={() => setHistoricoAberto(true)}
+        onAbrirManual={() => setManualAberto(true)}
         onAbrirAssistente={() => setAssistenteAberto((v) => !v)}
       />
 
@@ -4996,6 +5267,7 @@ export default function App() {
             onIrParaEtapa={navegarParaEtapa}
             onAbrirAtualizarModelo={() => setModalAtualizarAberto(true)}
             onAbrirHistorico={() => setHistoricoAberto(true)}
+            onAbrirManual={() => setManualAberto(true)}
             onAbrirAssistente={handleAbrirAssistenteComPergunta}
           />
         )}
@@ -5107,10 +5379,7 @@ export default function App() {
             onSelecionarCatalogo={handleSelecionarCatalogo}
             onRemoverCatalogo={handleRemoverCatalogo}
             onLimparSelecao={handleLimparSelecao}
-            onReordenarSelecionadas={(nova) => {
-              setIdsSelecionados(nova);
-              setAnaliseOrdem(null);
-            }}
+            onReordenarSelecionadas={(nova) => handleReordenarSelecionadas(nova)}
             onIrParaCatalogos={() => irParaEtapa('catalogos')}
             onVoltar={() => irParaEtapa(catalogos.length > 0 ? 'catalogos' : 'inicio')}
             onAvancar={handleAvancarParaPasso4}
@@ -5139,6 +5408,7 @@ export default function App() {
             onReanalisarTodas={() => executarIdentificacao(false)}
             onReanalisarPagina={handleReanalisarPagina}
             onAplicarOrdemSugerida={handleAplicarOrdemSugerida}
+            onReordenarSelecionadas={(nova) => handleReordenarSelecionadas(nova)}
             onRemoverPaginasDuplicadas={handleRemoverDuplicadas}
             onAplicarLinhaTodas={(nomeLinha) => handleAplicarLinhaPaginas(nomeLinha)}
             onAbrirFormato={() => irParaEtapa('formato')}
@@ -5248,7 +5518,9 @@ export default function App() {
             onIrParaSelecionar={() => irParaEtapa('selecionar')}
             onAbrirAssistente={() => setAssistenteAberto(true)}
             onVoltar={() => irParaEtapa(idsSelecionados.length > 0 ? 'selecionar' : 'inicio')}
-            onGerarCatalogo={handleGerarCatalogo}
+            onGerarCatalogo={() => {
+              void handleGerarCatalogo();
+            }}
           />
         )}
 
@@ -5358,6 +5630,7 @@ export default function App() {
           setFormato((prev) => ({ ...prev, rodape: novoRodape }));
         }}
         onExcluirPagina={handleExcluirPaginaGeral}
+        onReordenarSelecionadas={(nova) => handleReordenarSelecionadas(nova)}
         onDetectarEColorirIa={async (pageId, alvo, cores) => {
           await handleDetectarEColorirElementosPagina(pageId, alvo, cores);
         }}
@@ -5420,11 +5693,31 @@ export default function App() {
         onConfirmar={handleUnificarCatalogos}
       />
 
+      <ManualUsoModal
+        aberto={manualAberto}
+        contatoPadrao={formatarTextoRodape(resolverRodape(formato.rodape))}
+        onFechar={() => setManualAberto(false)}
+        onNotificar={(msg) => mostrarAviso(msg)}
+        onSalvarNosCatalogos={async (bytes, nome, totalPaginas) => {
+          await salvarCatalogoLocal({
+            nome,
+            bytes,
+            totalPaginas,
+            paginasPerfis: totalPaginas,
+            paginasReservadasCount: 0,
+            paginasSumario: 1,
+            perfisResumo: ['Manual de uso do Catálogo Unificado'],
+          });
+          const atualizados = await listarCatalogosSalvos();
+          setSalvos(atualizados);
+        }}
+      />
+
       {avisoToast && (
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 bg-slate-900 text-white text-[14px] font-medium px-5 py-3 rounded-xl shadow-lg max-w-[92vw] text-center"
+          className="fixed bottom-16 sm:bottom-6 left-1/2 -translate-x-1/2 z-50 bg-slate-900 text-white text-[14px] font-medium px-5 py-3 rounded-xl shadow-lg max-w-[92vw] text-center"
         >
           {avisoToast}
         </div>

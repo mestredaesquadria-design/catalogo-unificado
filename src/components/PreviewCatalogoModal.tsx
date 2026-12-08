@@ -1,10 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Download,
   Eye,
+  GripVertical,
   Loader2,
   Pencil,
   Send,
@@ -44,6 +47,7 @@ interface SlidePreview {
   miniaturaUrl?: string;
   indiceSumario?: number;
   observacaoReservada?: string;
+  ordemIdx?: number;
 }
 
 interface PreviewCatalogoModalProps {
@@ -65,6 +69,7 @@ interface PreviewCatalogoModalProps {
   onAtualizarTipologia: (pageId: string, novaTipologia: string) => void;
   onAtualizarRodapeGlobal: (rodape: ConfigRodape) => void;
   onExcluirPagina: (pageId: string, catalogoId?: string) => void;
+  onReordenarSelecionadas?: (novaOrdem: string[]) => void;
   onDetectarEColorirIa: (
     pageId: string,
     alvo: 'codigo' | 'peso' | 'ambos',
@@ -103,6 +108,7 @@ export const PreviewCatalogoModal: React.FC<PreviewCatalogoModalProps> = ({
   onAtualizarTipologia,
   onAtualizarRodapeGlobal,
   onExcluirPagina,
+  onReordenarSelecionadas,
   onDetectarEColorirIa,
   onEnviarAssistentePagina,
   onGerarAgora,
@@ -123,10 +129,51 @@ export const PreviewCatalogoModal: React.FC<PreviewCatalogoModalProps> = ({
   const rodapeCfg = useMemo(() => resolverRodape(formato.rodape), [formato.rodape]);
   const seloCfg = useMemo(() => resolverSeloCodigo(formato.seloCodigo), [formato.seloCodigo]);
 
+  const sidebarRef = useRef<HTMLElement | null>(null);
+  const [dragSlide, setDragSlide] = useState<{
+    deIdx: number;
+    paraIdx: number;
+    titulo: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  const dragSlideRef = useRef<{
+    deIdx: number;
+    paraIdx: number;
+    titulo: string;
+    pageId: string;
+    startX: number;
+    startY: number;
+    x: number;
+    y: number;
+    ativo: boolean;
+    pointerId: number;
+  } | null>(null);
+  const suprimirCliqueSlideRef = useRef(false);
+  const acompanharChaveRef = useRef<string | null>(null);
+
+  const idsValidosSelecionados = useMemo(() => {
+    const resSet = new Set(paginasReservadas.map((r) => r.id));
+    const pagSet = new Set<string>();
+    for (const c of catalogos) {
+      for (const p of c.paginas) pagSet.add(p.id);
+    }
+    const vistos = new Set<string>();
+    const lista: string[] = [];
+    for (const id of idsSelecionados) {
+      if (vistos.has(id)) continue;
+      if (resSet.has(id) || pagSet.has(id)) {
+        vistos.add(id);
+        lista.push(id);
+      }
+    }
+    return lista;
+  }, [idsSelecionados, paginasReservadas, catalogos]);
+
   const paginasSumario = useMemo(() => {
     if (!modelo) return 1;
-    return calcularQuantidadePaginasSumario(idsSelecionados.length, modelo, formato);
-  }, [modelo, idsSelecionados.length, formato]);
+    return calcularQuantidadePaginasSumario(idsValidosSelecionados.length, modelo, formato);
+  }, [modelo, idsValidosSelecionados.length, formato]);
 
   const slides: SlidePreview[] = useMemo(() => {
     const lista: SlidePreview[] = [];
@@ -147,7 +194,7 @@ export const PreviewCatalogoModal: React.FC<PreviewCatalogoModalProps> = ({
         tipo: 'sumario',
         numeroFinal: baseSum + s,
         titulo: paginasSumario > 1 ? `Sumário (${s + 1}/${paginasSumario})` : 'Sumário',
-        subtitulo: `${idsSelecionados.length} ${idsSelecionados.length === 1 ? 'item' : 'itens'}`,
+        subtitulo: `${idsValidosSelecionados.length} ${idsValidosSelecionados.length === 1 ? 'item' : 'itens'}`,
         indiceSumario: s,
       });
     }
@@ -163,10 +210,12 @@ export const PreviewCatalogoModal: React.FC<PreviewCatalogoModalProps> = ({
       }
     }
 
-    idsSelecionados.forEach((id, idx) => {
-      const numeroFinal = (modelo ? 1 : 0) + paginasSumario + idx + 1;
+    let contagemPerfis = 0;
+    idsValidosSelecionados.forEach((id, ordemIdx) => {
       const res = resMap.get(id);
       if (res) {
+        contagemPerfis++;
+        const numeroFinal = (modelo ? 1 : 0) + paginasSumario + contagemPerfis;
         lista.push({
           chave: id,
           tipo: 'reservada',
@@ -175,11 +224,14 @@ export const PreviewCatalogoModal: React.FC<PreviewCatalogoModalProps> = ({
           subtitulo: 'Reservada (futura)',
           pageId: id,
           observacaoReservada: res.observacao,
+          ordemIdx,
         });
         return;
       }
       const found = pagMap.get(id);
       if (!found) return;
+      contagemPerfis++;
+      const numeroFinal = (modelo ? 1 : 0) + paginasSumario + contagemPerfis;
       const ident = identificacoes[id];
       lista.push({
         chave: id,
@@ -191,11 +243,147 @@ export const PreviewCatalogoModal: React.FC<PreviewCatalogoModalProps> = ({
         catalogoId: found.cat.id,
         numeroOriginal: found.pag.numeroPagina,
         miniaturaUrl: found.pag.miniaturaUrl,
+        ordemIdx,
       });
     });
 
     return lista;
-  }, [modelo, paginasSumario, idsSelecionados, paginasReservadas, catalogos, identificacoes]);
+  }, [modelo, paginasSumario, idsValidosSelecionados, paginasReservadas, catalogos, identificacoes]);
+
+  const idsValidosRef = useRef<string[]>(idsValidosSelecionados);
+  idsValidosRef.current = idsValidosSelecionados;
+  const onReordenarRef = useRef(onReordenarSelecionadas);
+  onReordenarRef.current = onReordenarSelecionadas;
+
+  const moverSlideOrdem = (de: number, para: number, focarPageId?: string) => {
+    const fn = onReordenarRef.current;
+    if (!fn) return;
+    const lista = idsValidosRef.current;
+    if (de === para || de < 0 || para < 0 || de >= lista.length || para >= lista.length) return;
+    const copia = [...lista];
+    const [item] = copia.splice(de, 1);
+    copia.splice(para, 0, item);
+    if (focarPageId) {
+      acompanharChaveRef.current = focarPageId;
+    }
+    fn(copia);
+  };
+
+  useEffect(() => {
+    const alvo = acompanharChaveRef.current;
+    if (!alvo) return;
+    const novoIdx = slides.findIndex((s) => s.chave === alvo);
+    acompanharChaveRef.current = null;
+    if (novoIdx >= 0) {
+      setIndiceAtual(novoIdx);
+    }
+  }, [slides]);
+
+  useEffect(() => {
+    if (!aberto) return;
+    let rafId = 0;
+
+    const autoScrollSidebar = () => {
+      const p = dragSlideRef.current;
+      const el = sidebarRef.current;
+      if (!p || !p.ativo || !el) {
+        rafId = 0;
+        return;
+      }
+      const r = el.getBoundingClientRect();
+      const margem = 52;
+      if (p.y < r.top + margem) {
+        el.scrollTop -= 9;
+      } else if (p.y > r.bottom - margem) {
+        el.scrollTop += 9;
+      }
+      rafId = window.requestAnimationFrame(autoScrollSidebar);
+    };
+
+    const encontrarAlvoSidebar = (clientY: number, fallback: number): number => {
+      const nos = Array.from(document.querySelectorAll<HTMLElement>('[data-preview-sort-idx]'));
+      if (nos.length === 0) return fallback;
+      let melhorIdx = fallback;
+      let melhorDist = Infinity;
+      for (const no of nos) {
+        const idx = Number(no.getAttribute('data-preview-sort-idx'));
+        if (!Number.isInteger(idx) || idx < 0) continue;
+        const r = no.getBoundingClientRect();
+        if (clientY >= r.top && clientY <= r.bottom) return idx;
+        const cy = (r.top + r.bottom) / 2;
+        const d = Math.abs(clientY - cy);
+        if (d < melhorDist) {
+          melhorDist = d;
+          melhorIdx = idx;
+        }
+      }
+      return melhorIdx;
+    };
+
+    const onMove = (e: PointerEvent) => {
+      const p = dragSlideRef.current;
+      if (!p || e.pointerId !== p.pointerId) return;
+      p.x = e.clientX;
+      p.y = e.clientY;
+      if (!p.ativo) {
+        if (Math.hypot(e.clientX - p.startX, e.clientY - p.startY) < 6) return;
+        p.ativo = true;
+        suprimirCliqueSlideRef.current = true;
+        document.body.style.userSelect = 'none';
+        if (!rafId) rafId = window.requestAnimationFrame(autoScrollSidebar);
+      }
+      if (e.cancelable) e.preventDefault();
+      const novoAlvo = encontrarAlvoSidebar(e.clientY, p.paraIdx);
+      p.paraIdx = novoAlvo;
+      setDragSlide({
+        deIdx: p.deIdx,
+        paraIdx: novoAlvo,
+        titulo: p.titulo,
+        x: e.clientX,
+        y: e.clientY,
+      });
+    };
+
+    const encerrar = (aplicar: boolean, pointerId?: number) => {
+      const p = dragSlideRef.current;
+      if (!p) return;
+      if (pointerId !== undefined && pointerId !== p.pointerId) return;
+      dragSlideRef.current = null;
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      document.body.style.userSelect = '';
+      if (p.ativo) {
+        if (aplicar && p.deIdx !== p.paraIdx) {
+          moverSlideOrdem(p.deIdx, p.paraIdx, p.pageId);
+        }
+        setDragSlide(null);
+        window.setTimeout(() => {
+          suprimirCliqueSlideRef.current = false;
+        }, 80);
+      }
+    };
+
+    const onUp = (e: PointerEvent) => encerrar(true, e.pointerId);
+    const onCancel = (e: PointerEvent) => encerrar(false, e.pointerId);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && dragSlideRef.current?.ativo) encerrar(false);
+    };
+
+    window.addEventListener('pointermove', onMove, { passive: false });
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      document.body.style.userSelect = '';
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [aberto]);
 
   // Posiciona na página solicitada ao abrir
   useEffect(() => {
@@ -297,6 +485,7 @@ export const PreviewCatalogoModal: React.FC<PreviewCatalogoModalProps> = ({
     if (!msg || !slideAtual?.pageId || enviandoIa) return;
     setEnviandoIa(true);
     setRespostaIaRapida('');
+    acompanharChaveRef.current = slideAtual.pageId;
     try {
       const resp = await onEnviarAssistentePagina(msg, slideAtual.pageId, areaSelecionada);
       setRespostaIaRapida(resp);
@@ -529,31 +718,94 @@ export const PreviewCatalogoModal: React.FC<PreviewCatalogoModalProps> = ({
 
       {/* Corpo: lista lateral de páginas + área principal */}
       <div className="flex-1 flex min-h-0 overflow-hidden">
-        {/* Lista lateral de miniaturas */}
-        <aside className="w-44 sm:w-56 bg-white border-r border-[#E2E6EC] overflow-y-auto p-2.5 space-y-2 shrink-0 hidden md:block">
+        {/* Lista lateral de miniaturas (com arrastar e soltar + setas para reordenar) */}
+        <aside
+          ref={sidebarRef}
+          className="w-48 sm:w-60 bg-white border-r border-[#E2E6EC] overflow-y-auto p-2.5 space-y-2 shrink-0 hidden md:block"
+        >
+          {onReordenarSelecionadas && idsValidosSelecionados.length > 1 && (
+            <p className="text-[10.5px] font-medium text-[#64748B] px-1 pb-1 border-b border-[#F1F5F9]">
+              Arraste as páginas ou use ↑ ↓ para mudar a ordem
+            </p>
+          )}
           {slides.map((s, idx) => {
             const ativo = idx === indiceAtual;
             const editada = s.pageId ? temEdicaoNaPagina(edicoesPorPagina[s.pageId]) : false;
+            const podeReordenar =
+              Boolean(onReordenarSelecionadas) &&
+              s.ordemIdx !== undefined &&
+              Boolean(s.pageId) &&
+              idsValidosSelecionados.length > 1;
+            const estaArrastando = podeReordenar && dragSlide?.deIdx === s.ordemIdx;
+            const ehAlvo =
+              podeReordenar &&
+              dragSlide !== null &&
+              dragSlide.paraIdx === s.ordemIdx &&
+              dragSlide.deIdx !== s.ordemIdx;
+
             return (
               <div
                 key={s.chave}
-                className={`rounded-lg border p-1.5 transition-colors ${
-                  ativo
-                    ? 'border-[#1D4ED8] bg-[#EFF6FF]'
-                    : 'border-[#E2E6EC] bg-white hover:border-[#CBD5E1]'
+                data-preview-sort-idx={podeReordenar ? s.ordemIdx : undefined}
+                onPointerDown={(e) => {
+                  if (!podeReordenar || s.ordemIdx === undefined || !s.pageId) return;
+                  if (e.pointerType === 'mouse' && e.button !== 0) return;
+                  const alvo = e.target as HTMLElement | null;
+                  if (alvo?.closest('select, input, option, [data-no-drag]')) return;
+                  if (e.pointerType === 'touch' && !alvo?.closest('[data-preview-handle]')) return;
+                  dragSlideRef.current = {
+                    deIdx: s.ordemIdx,
+                    paraIdx: s.ordemIdx,
+                    titulo: s.titulo,
+                    pageId: s.pageId,
+                    startX: e.clientX,
+                    startY: e.clientY,
+                    x: e.clientX,
+                    y: e.clientY,
+                    ativo: false,
+                    pointerId: e.pointerId,
+                  };
+                }}
+                className={`relative rounded-lg border-2 p-1.5 transition-all select-none ${
+                  ehAlvo
+                    ? 'border-[#1D4ED8] ring-2 ring-[#1D4ED8]/25 bg-[#EFF6FF]'
+                    : ativo
+                      ? 'border-[#1D4ED8] bg-[#EFF6FF]'
+                      : 'border-[#E2E6EC] bg-white hover:border-[#CBD5E1]'
+                } ${podeReordenar ? 'cursor-grab active:cursor-grabbing' : ''} ${
+                  estaArrastando ? 'opacity-40 border-dashed border-[#1D4ED8]' : ''
                 }`}
               >
+                {ehAlvo && s.ordemIdx !== undefined && (
+                  <div className="absolute -top-2 left-1/2 -translate-x-1/2 z-10 px-1.5 py-0.5 rounded bg-[#1D4ED8] text-white text-[9.5px] font-bold whitespace-nowrap">
+                    Soltar em {s.ordemIdx + 1}º
+                  </div>
+                )}
+
                 <button
                   type="button"
-                  onClick={() => setIndiceAtual(idx)}
-                  className="w-full text-left flex items-center gap-2 cursor-pointer"
+                  onClick={() => {
+                    if (suprimirCliqueSlideRef.current) return;
+                    setIndiceAtual(idx);
+                  }}
+                  className="w-full text-left flex items-center gap-1.5 cursor-pointer"
                 >
-                  <div className="w-11 h-14 rounded border border-[#E2E6EC] bg-[#F8FAFC] overflow-hidden shrink-0 flex items-center justify-center text-[10px] font-bold text-[#64748B]">
+                  {podeReordenar && (
+                    <span
+                      data-preview-handle
+                      className="text-[#94A3B8] hover:text-[#1D4ED8] shrink-0 touch-none"
+                      title="Arrastar página"
+                    >
+                      <GripVertical className="w-3.5 h-3.5" />
+                    </span>
+                  )}
+                  <div className="w-10 h-13 rounded border border-[#E2E6EC] bg-[#F8FAFC] overflow-hidden shrink-0 flex items-center justify-center text-[10px] font-bold text-[#64748B]">
                     {s.miniaturaUrl ? (
                       <img
                         src={s.miniaturaUrl}
                         alt={s.titulo}
-                        className="w-full h-full object-cover"
+                        className="w-full h-full object-cover pointer-events-none"
+                        draggable={false}
                       />
                     ) : s.tipo === 'sumario' ? (
                       'SUM'
@@ -578,11 +830,60 @@ export const PreviewCatalogoModal: React.FC<PreviewCatalogoModalProps> = ({
                 </button>
 
                 {s.pageId && (
-                  <div className="mt-1 flex justify-end">
-                    {confirmandoExcluirId === s.pageId ? (
-                      <div className="flex items-center gap-1">
+                  <div className="mt-1.5 pt-1 border-t border-[#F1F5F9] flex items-center justify-between gap-1">
+                    {podeReordenar && s.ordemIdx !== undefined ? (
+                      <div className="flex items-center gap-0.5" data-no-drag>
                         <button
                           type="button"
+                          data-no-drag
+                          disabled={s.ordemIdx === 0}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            moverSlideOrdem(s.ordemIdx!, s.ordemIdx! - 1, s.pageId);
+                          }}
+                          title="Mover para cima"
+                          className="w-5 h-5 rounded border border-[#CBD5E1] bg-white hover:bg-[#EFF6FF] hover:border-[#1D4ED8] hover:text-[#1D4ED8] disabled:opacity-30 flex items-center justify-center cursor-pointer"
+                        >
+                          <ChevronUp className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          data-no-drag
+                          disabled={s.ordemIdx === idsValidosSelecionados.length - 1}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            moverSlideOrdem(s.ordemIdx!, s.ordemIdx! + 1, s.pageId);
+                          }}
+                          title="Mover para baixo"
+                          className="w-5 h-5 rounded border border-[#CBD5E1] bg-white hover:bg-[#EFF6FF] hover:border-[#1D4ED8] hover:text-[#1D4ED8] disabled:opacity-30 flex items-center justify-center cursor-pointer"
+                        >
+                          <ChevronDown className="w-3 h-3" />
+                        </button>
+                        <select
+                          value={s.ordemIdx}
+                          aria-label={`Posição de ${s.titulo}`}
+                          onChange={(e) => {
+                            e.stopPropagation();
+                            moverSlideOrdem(s.ordemIdx!, Number(e.target.value), s.pageId);
+                          }}
+                          className="h-5 px-0.5 rounded border border-[#CBD5E1] bg-white text-[10px] font-bold text-[#0F172A] tabular-nums cursor-pointer"
+                        >
+                          {idsValidosSelecionados.map((_, pos) => (
+                            <option key={pos} value={pos}>
+                              {pos + 1}º
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    ) : (
+                      <span />
+                    )}
+
+                    {confirmandoExcluirId === s.pageId ? (
+                      <div className="flex items-center gap-1" data-no-drag>
+                        <button
+                          type="button"
+                          data-no-drag
                           onClick={() => {
                             onExcluirPagina(s.pageId!, s.catalogoId);
                             setConfirmandoExcluirId(null);
@@ -593,6 +894,7 @@ export const PreviewCatalogoModal: React.FC<PreviewCatalogoModalProps> = ({
                         </button>
                         <button
                           type="button"
+                          data-no-drag
                           onClick={() => setConfirmandoExcluirId(null)}
                           className="px-1.5 py-0.5 rounded bg-white border border-[#CBD5E1] text-[10px] text-[#334155] cursor-pointer"
                         >
@@ -602,6 +904,7 @@ export const PreviewCatalogoModal: React.FC<PreviewCatalogoModalProps> = ({
                     ) : (
                       <button
                         type="button"
+                        data-no-drag
                         onClick={() => setConfirmandoExcluirId(s.pageId!)}
                         className="text-[10px] text-[#B91C1C] hover:underline inline-flex items-center gap-0.5 cursor-pointer"
                       >
@@ -632,6 +935,30 @@ export const PreviewCatalogoModal: React.FC<PreviewCatalogoModalProps> = ({
                   placeholder="Ex: VENEZIANA, CORRER, MAXIM-AR..."
                   className="flex-1 min-w-[180px] px-3 py-1.5 rounded-lg border border-[#CBD5E1] text-sm font-semibold text-[#0F172A]"
                 />
+                {onReordenarSelecionadas &&
+                  slideAtual.ordemIdx !== undefined &&
+                  idsValidosSelecionados.length > 1 && (
+                    <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#334155] shrink-0">
+                      <span>Ordem:</span>
+                      <select
+                        value={slideAtual.ordemIdx}
+                        onChange={(e) =>
+                          moverSlideOrdem(
+                            slideAtual.ordemIdx!,
+                            Number(e.target.value),
+                            slideAtual.pageId,
+                          )
+                        }
+                        className="px-2 py-1.5 rounded-lg border border-[#CBD5E1] bg-white text-xs font-bold text-[#1D4ED8] tabular-nums cursor-pointer"
+                      >
+                        {idsValidosSelecionados.map((_, pos) => (
+                          <option key={pos} value={pos}>
+                            {pos + 1}º de {idsValidosSelecionados.length}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
                 {confirmandoExcluirId === slideAtual.pageId ? (
                   <div className="flex items-center gap-1">
                     <button
@@ -793,6 +1120,53 @@ export const PreviewCatalogoModal: React.FC<PreviewCatalogoModalProps> = ({
               </div>
             )}
 
+            {/* Barra compacta do Assistente direto nesta página (acima da página, longe do rodapé) */}
+            {slideAtual?.tipo === 'perfil' && slideAtual.pageId && (
+              <div className="bg-white border border-[#E2E6EC] rounded-xl px-3 py-2 space-y-1.5">
+                {respostaIaRapida && (
+                  <div className="text-xs bg-[#EFF6FF] border border-[#BFDBFE] text-[#1E3A8A] rounded-lg px-2.5 py-1 flex items-center justify-between gap-2">
+                    <span>{respostaIaRapida}</span>
+                    <button
+                      type="button"
+                      onClick={() => setRespostaIaRapida('')}
+                      className="font-bold cursor-pointer px-1"
+                    >
+                      ×
+                    </button>
+                  </div>
+                )}
+                <form onSubmit={handleEnviarPedidoIa} className="flex items-center gap-2">
+                  <div className="w-7 h-7 rounded-full bg-[#1D4ED8] text-white flex items-center justify-center shrink-0">
+                    <Sparkles className="w-3.5 h-3.5" />
+                  </div>
+                  <input
+                    type="text"
+                    value={pedidoIa}
+                    onChange={(e) => setPedidoIa(e.target.value)}
+                    disabled={enviandoIa}
+                    placeholder={
+                      areaSelecionada
+                        ? 'Corrigir área selecionada (ex: mudar cor para azul, apagar)...'
+                        : 'Pedir correção nesta página (ex: colorir código/peso, gerar 3D)...'
+                    }
+                    className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-[#CBD5E1] text-xs text-[#0F172A] focus:outline-none focus:border-[#1D4ED8]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={enviandoIa || !pedidoIa.trim()}
+                    className="px-3 py-1.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-semibold inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer shrink-0"
+                  >
+                    {enviandoIa ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Send className="w-3.5 h-3.5" />
+                    )}
+                    <span>Enviar</span>
+                  </button>
+                </form>
+              </div>
+            )}
+
             {/* PÁGINA DE PERFIL */}
             {slideAtual?.tipo === 'perfil' && slideAtual.pageId && (
               <PageCanvasEditor
@@ -817,53 +1191,15 @@ export const PreviewCatalogoModal: React.FC<PreviewCatalogoModalProps> = ({
           </div>
         </main>
       </div>
-
-      {/* Barra inferior do Assistente direto nesta página */}
-      {slideAtual?.tipo === 'perfil' && slideAtual.pageId && (
-        <div className="bg-white border-t border-[#E2E6EC] px-3 sm:px-5 py-2.5 shrink-0">
-          <div className="max-w-5xl mx-auto space-y-1.5">
-            {respostaIaRapida && (
-              <div className="text-xs bg-[#EFF6FF] border border-[#BFDBFE] text-[#1E3A8A] rounded-lg px-3 py-1.5 flex items-center justify-between gap-2">
-                <span>{respostaIaRapida}</span>
-                <button
-                  type="button"
-                  onClick={() => setRespostaIaRapida('')}
-                  className="font-bold cursor-pointer px-1"
-                >
-                  ×
-                </button>
-              </div>
-            )}
-            <form onSubmit={handleEnviarPedidoIa} className="flex items-center gap-2">
-              <div className="w-8 h-8 rounded-full bg-[#1D4ED8] text-white flex items-center justify-center shrink-0">
-                <Sparkles className="w-4 h-4" />
-              </div>
-              <input
-                type="text"
-                value={pedidoIa}
-                onChange={(e) => setPedidoIa(e.target.value)}
-                disabled={enviandoIa}
-                placeholder={
-                  areaSelecionada
-                    ? 'Peça ao assistente para corrigir a ÁREA SELECIONADA (ex: mude para azul, apague, troque texto)...'
-                    : 'Peça uma correção nesta página (ex: mude a cor do código e peso para azul, gere 3D, exclua esta página)...'
-                }
-                className="flex-1 px-3 py-2 rounded-lg border border-[#CBD5E1] text-xs sm:text-sm text-[#0F172A] focus:outline-none focus:border-[#1D4ED8]"
-              />
-              <button
-                type="submit"
-                disabled={enviandoIa || !pedidoIa.trim()}
-                className="px-4 py-2 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer shrink-0"
-              >
-                {enviandoIa ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <Send className="w-4 h-4" />
-                )}
-                Aplicar com IA
-              </button>
-            </form>
-          </div>
+      {dragSlide && (
+        <div
+          className="fixed z-50 pointer-events-none -translate-y-1/2 translate-x-3 px-3 py-1.5 rounded-lg border-2 border-[#1D4ED8] bg-white shadow-xl max-w-[220px]"
+          style={{ left: dragSlide.x, top: dragSlide.y }}
+        >
+          <p className="text-[10.5px] font-bold text-[#1D4ED8] tabular-nums">
+            {dragSlide.deIdx + 1}º → {dragSlide.paraIdx + 1}º
+          </p>
+          <p className="text-xs font-semibold text-[#0F172A] truncate">{dragSlide.titulo}</p>
         </div>
       )}
     </div>

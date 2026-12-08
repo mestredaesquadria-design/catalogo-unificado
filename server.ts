@@ -839,7 +839,7 @@ Responda em português simples, acolhedor e SEM nenhum jargão técnico (sem fal
 
 REGRAS DE EXECUÇÃO:
 - Se o usuário estiver apenas tirando uma DÚVIDA ("como faço...", "o que falta...", "onde fica..."), responda explicando com clareza e retorne "acoes": [].
-- Se o usuário PEDIR ou AUTORIZAR uma correção, organização ou ação ("mude", "corrija", "remova", "organize", "selecione", "renomeie", "gere", "baixe", "volte", "ajuste", "crie", "abra", "vá para", "identifique", "faça", "carregue exemplo"), retorne os objetos correspondentes em "acoes" usando EXATAMENTE os IDs fornecidos no estado acima!
+- Se o usuário PEDIR ou AUTORIZAR uma correção, organização ou ação ("mude", "mova", "passe", "coloque", "suba", "desça", "troque", "inverta", "jogue", "corrija", "remova", "organize", "selecione", "renomeie", "gere", "baixe", "volte", "ajuste", "crie", "abra", "vá para", "identifique", "faça", "carregue exemplo"), retorne os objetos correspondentes em "acoes" usando EXATAMENTE os IDs fornecidos no estado acima!
 - Nunca invente IDs que não existem no estado.
 
 Tipos de ação permitidos em "acoes":
@@ -860,7 +860,14 @@ Tipos de ação permitidos em "acoes":
 - "selecionar_todas_paginas" -> marca todas as páginas importadas
 - "limpar_selecao" -> desmarca todas as páginas
 - "alternar_pagina" -> apenas marca ou desmarca da seleção sem apagar do catálogo. Campos "pageId" e "incluir" (true/false).
-- "reordenar_paginas" -> use "criterioOrdem": "alfabetica" | "catalogo" | "inverter", OU envie "ordemIds" com TODOS os pageIds selecionados na nova ordem
+- "mover_pagina" -> VOCÊ CONSEGUE SIM mover uma ou várias páginas para qualquer posição! Prefira esta ação sempre que o usuário pedir para mover, subir, descer, colocar no início, colocar no fim, ou posicionar uma página antes/depois de outra. Cada item de paginasSelecionadas informa "ordem" (1º, 2º, 3º...), "paginaFinal" (número impresso contando capa e sumário) e "paginaOriginal" (número no PDF importado). Campos:
+  * "pageId" (exato de paginasSelecionadas; se o usuário disser "esta página" na pré-visualização, use "paginaEmFocoPreview") OU "pageIds": [...] (para mover várias páginas juntas, ex.: todas de uma tipologia/linha) OU "posicaoOrigem" (1-based em paginasSelecionadas)
+  * "modoMovimento": "posicao" (vai para "posicaoDestino" 1-based em paginasSelecionadas) | "inicio" (vira 1ª) | "fim" (vira última) | "subir" (recua "deslocamento" posições, padrão 1) | "descer" (avança "deslocamento" posições, padrão 1) | "antes_de" (coloca antes de "paginaReferenciaId") | "depois_de" (coloca depois de "paginaReferenciaId")
+  * "posicaoDestino" (número 1-based na lista de paginasSelecionadas quando "modoMovimento" for "posicao" — ex: 1 para primeira, 3 para terceira)
+  * "deslocamento" (inteiro >= 1 quando "subir" ou "descer")
+  * "paginaReferenciaId" (pageId exato da página de referência quando "antes_de" ou "depois_de")
+- "trocar_paginas" -> troca duas páginas de lugar diretamente! Informe "pageId" e "paginaReferenciaId" (ou "posicaoOrigem" e "posicaoDestino", 1-based em paginasSelecionadas).
+- "reordenar_paginas" -> organiza a lista inteira: use "criterioOrdem": "alfabetica" | "catalogo" | "inverter" | "original", OU envie "ordemIds" com os pageIds selecionados na nova ordem desejada.
 - "adicionar_pagina_reservada" -> campos "titulo" e opcional "observacao"
 - "atualizar_perfil_pagina" -> altera a tipologia/perfil exibido no canto esquerdo do cabeçalho da página. Campo "pageId" e opcionais "perfil" (ex: "VENEZIANA"), "linha", ou "linhaManualCompleta" + "usarLinhaManual": true. Se o usuário pedir para mostrar SOMENTE a tipologia no cabeçalho, envie também "alterar_formato_linha" com "padraoLinha": "{perfil}"!
 - "configurar_rodape" -> apaga a numeração antiga no rodapé das páginas e/ou cria um rodapé limpo de 1 linha com contato do cliente! Campos opcionais: "cobrirRodapeAntigo" (true/false), "alturaRodapePct" (2 a 16, padrão 6), "mostrarContatoRodape" (true/false), "emailRodape", "telefoneRodape", "enderecoRodape", "textoRodape", "tamanhoFonteRodape" (7 a 14, padrão 8.5), "corTextoRodape" (#RRGGBB), "corFundoRodape" (#RRGGBB), "mostrarNumeroPaginaRodape" (true/false). Se o usuário pedir para mudar/apagar o rodapé só de uma página específica (ou "desta página"), envie também "pageId".
@@ -921,6 +928,11 @@ Tipos de ação permitidos em "acoes":
                       incluir: { type: Type.BOOLEAN },
                       ordemIds: { type: Type.ARRAY, items: { type: Type.STRING } },
                       criterioOrdem: { type: Type.STRING },
+                      posicaoOrigem: { type: Type.NUMBER },
+                      posicaoDestino: { type: Type.NUMBER },
+                      modoMovimento: { type: Type.STRING },
+                      deslocamento: { type: Type.NUMBER },
+                      paginaReferenciaId: { type: Type.STRING },
                       titulo: { type: Type.STRING },
                       observacao: { type: Type.STRING },
                       perfil: { type: Type.STRING },

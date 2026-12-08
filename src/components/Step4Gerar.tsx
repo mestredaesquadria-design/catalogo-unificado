@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDownUp,
@@ -8,11 +8,14 @@ import {
   CalendarClock,
   Camera,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Eraser,
   Eye,
   FileCheck2,
   FilePlus2,
+  GripVertical,
   LayoutGrid,
   LayoutTemplate,
   Loader2,
@@ -70,6 +73,7 @@ interface Step4GerarProps {
   onReanalisarTodas: () => void;
   onReanalisarPagina: (pageId: string) => void;
   onAplicarOrdemSugerida: (novaOrdem: string[]) => void;
+  onReordenarSelecionadas?: (novaOrdem: string[]) => void;
   onRemoverPaginasDuplicadas: (pageIdsParaRemover: string[]) => void;
   onAplicarLinhaTodas?: (nomeLinha: string) => void;
   onAbrirFormato?: () => void;
@@ -120,6 +124,7 @@ export function Step4Gerar({
   onReanalisarTodas,
   onReanalisarPagina,
   onAplicarOrdemSugerida,
+  onReordenarSelecionadas,
   onRemoverPaginasDuplicadas,
   onAplicarLinhaTodas,
   onAbrirFormato,
@@ -179,23 +184,185 @@ export function Step4Gerar({
     [paginasReservadas],
   );
 
+  const idsValidosSelecionados = useMemo(() => {
+    const vistos = new Set<string>();
+    const lista: string[] = [];
+    for (const id of idsSelecionados) {
+      if (vistos.has(id)) continue;
+      if (mapaPaginas.has(id) || mapaReservadas.has(id)) {
+        vistos.add(id);
+        lista.push(id);
+      }
+    }
+    return lista;
+  }, [idsSelecionados, mapaPaginas, mapaReservadas]);
+
+  const [dragCard, setDragCard] = useState<{
+    deIdx: number;
+    paraIdx: number;
+    rotulo: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  const dragCardRef = useRef<{
+    deIdx: number;
+    paraIdx: number;
+    rotulo: string;
+    startX: number;
+    startY: number;
+    x: number;
+    y: number;
+    ativo: boolean;
+    pointerId: number;
+  } | null>(null);
+  const idsValidosRef = useRef<string[]>(idsValidosSelecionados);
+  idsValidosRef.current = idsValidosSelecionados;
+  const onReordenarRef = useRef(onReordenarSelecionadas);
+  onReordenarRef.current = onReordenarSelecionadas;
+
+  const moverCard = (de: number, para: number) => {
+    const fn = onReordenarRef.current;
+    if (!fn) return;
+    const lista = idsValidosRef.current;
+    if (de === para || de < 0 || para < 0 || de >= lista.length || para >= lista.length) return;
+    const copia = [...lista];
+    const [item] = copia.splice(de, 1);
+    copia.splice(para, 0, item);
+    fn(copia);
+  };
+
+  useEffect(() => {
+    let rafId = 0;
+
+    const autoScroll = () => {
+      const p = dragCardRef.current;
+      if (!p || !p.ativo) {
+        rafId = 0;
+        return;
+      }
+      const margem = 78;
+      if (p.y < margem) {
+        window.scrollBy(0, -14);
+      } else if (p.y > window.innerHeight - margem) {
+        window.scrollBy(0, 14);
+      }
+      rafId = window.requestAnimationFrame(autoScroll);
+    };
+
+    const encontrarAlvoVertical = (clientY: number, fallback: number): number => {
+      const nos = Array.from(document.querySelectorAll<HTMLElement>('[data-step4-sort-idx]'));
+      if (nos.length === 0) return fallback;
+      let melhorIdx = fallback;
+      let melhorDist = Infinity;
+      for (const no of nos) {
+        const idx = Number(no.getAttribute('data-step4-sort-idx'));
+        if (!Number.isInteger(idx) || idx < 0) continue;
+        const r = no.getBoundingClientRect();
+        if (clientY >= r.top && clientY <= r.bottom) return idx;
+        const cy = (r.top + r.bottom) / 2;
+        const d = Math.abs(clientY - cy);
+        if (d < melhorDist) {
+          melhorDist = d;
+          melhorIdx = idx;
+        }
+      }
+      return melhorIdx;
+    };
+
+    const onMove = (e: PointerEvent) => {
+      const p = dragCardRef.current;
+      if (!p || e.pointerId !== p.pointerId) return;
+      p.x = e.clientX;
+      p.y = e.clientY;
+      if (!p.ativo) {
+        if (Math.hypot(e.clientX - p.startX, e.clientY - p.startY) < 6) return;
+        p.ativo = true;
+        document.body.style.userSelect = 'none';
+        if (!rafId) rafId = window.requestAnimationFrame(autoScroll);
+      }
+      if (e.cancelable) e.preventDefault();
+      const novoAlvo = encontrarAlvoVertical(e.clientY, p.paraIdx);
+      p.paraIdx = novoAlvo;
+      setDragCard({
+        deIdx: p.deIdx,
+        paraIdx: novoAlvo,
+        rotulo: p.rotulo,
+        x: e.clientX,
+        y: e.clientY,
+      });
+    };
+
+    const encerrar = (aplicar: boolean, pointerId?: number) => {
+      const p = dragCardRef.current;
+      if (!p) return;
+      if (pointerId !== undefined && pointerId !== p.pointerId) return;
+      dragCardRef.current = null;
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      document.body.style.userSelect = '';
+      if (p.ativo) {
+        if (aplicar && p.deIdx !== p.paraIdx) {
+          moverCard(p.deIdx, p.paraIdx);
+        }
+        setDragCard(null);
+      }
+    };
+
+    const onUp = (e: PointerEvent) => encerrar(true, e.pointerId);
+    const onCancel = (e: PointerEvent) => encerrar(false, e.pointerId);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && dragCardRef.current?.ativo) encerrar(false);
+    };
+
+    window.addEventListener('pointermove', onMove, { passive: false });
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      document.body.style.userSelect = '';
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, []);
+
+  const iniciarDragCard = (e: React.PointerEvent, idx: number, rotulo: string) => {
+    if (!onReordenarSelecionadas || idsValidosSelecionados.length < 2 || gerandoPdf) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    dragCardRef.current = {
+      deIdx: idx,
+      paraIdx: idx,
+      rotulo,
+      startX: e.clientX,
+      startY: e.clientY,
+      x: e.clientX,
+      y: e.clientY,
+      ativo: false,
+      pointerId: e.pointerId,
+    };
+  };
+
   const paginasSumario = useMemo(
     () =>
       modelo
-        ? calcularQuantidadePaginasSumario(idsSelecionados.length, modelo, formato)
-        : Math.max(1, Math.ceil(Math.max(1, idsSelecionados.length) / 24)),
-    [idsSelecionados.length, modelo, formato],
+        ? calcularQuantidadePaginasSumario(idsValidosSelecionados.length, modelo, formato)
+        : Math.max(1, Math.ceil(Math.max(1, idsValidosSelecionados.length) / 24)),
+    [idsValidosSelecionados.length, modelo, formato],
   );
 
   const idsPendentes = useMemo(() => {
-    return idsSelecionados.filter((id) => {
+    return idsValidosSelecionados.filter((id) => {
       if (mapaReservadas.has(id)) return false;
       const d = identificacoes[id];
       if (!d) return true;
       if (d.usarLinhaManual && d.linhaManualCompleta.trim()) return false;
       return !d.perfil.trim();
     });
-  }, [idsSelecionados, identificacoes, mapaReservadas]);
+  }, [idsValidosSelecionados, identificacoes, mapaReservadas]);
 
   const idsDuplicadosSet = useMemo(() => {
     const s = new Set<string>();
@@ -206,7 +373,7 @@ export function Step4Gerar({
     return s;
   }, [analiseOrdem]);
 
-  const totalFinal = 1 + paginasSumario + idsSelecionados.length;
+  const totalFinal = 1 + paginasSumario + idsValidosSelecionados.length;
 
   const {
     totalBorradasPendentes,
@@ -218,7 +385,7 @@ export function Step4Gerar({
     let corrigidas = 0;
     let mdPendentes = 0;
     let mdRemovidas = 0;
-    for (const id of idsSelecionados) {
+    for (const id of idsValidosSelecionados) {
       const info = mapaPaginas.get(id);
       if (!info) continue;
       if (info.pagina.nitidezCorrigida) {
@@ -238,7 +405,7 @@ export function Step4Gerar({
       totalMdPendentes: mdPendentes,
       totalMdRemovidas: mdRemovidas,
     };
-  }, [idsSelecionados, mapaPaginas]);
+  }, [idsValidosSelecionados, mapaPaginas]);
 
   const rolarParaPrimeiraPendente = () => {
     const first = idsPendentes[0];
@@ -902,9 +1069,19 @@ export function Step4Gerar({
         </div>
       )}
 
-      {/* Lista de páginas selecionadas com campo de perfil, linha e prévia do cabeçalho */}
+      {/* Lista de páginas selecionadas com reordenação (arrastar + setas + posição), perfil e prévia */}
+      {idsValidosSelecionados.length > 1 && onReordenarSelecionadas && (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-[13px] text-slate-600">
+          <span className="inline-flex items-center gap-1.5 font-semibold text-slate-800">
+            <GripVertical className="w-4 h-4 text-[#1D4ED8]" />
+            Ordem do catálogo ({idsValidosSelecionados.length} páginas) — arraste pela alça à esquerda, use ↑ ↓ ou escolha a posição.
+          </span>
+          <span className="text-slate-500">O PDF final segue exatamente esta ordem.</span>
+        </div>
+      )}
+
       <div className="space-y-3">
-        {idsSelecionados.map((id, idx) => {
+        {idsValidosSelecionados.map((id, idx) => {
           const info = mapaPaginas.get(id);
           const reservada = mapaReservadas.get(id);
           if (!info && !reservada) return null;
@@ -943,19 +1120,88 @@ export function Step4Gerar({
           const valorCampoLinha =
             dados.linha !== undefined ? dados.linha : linhaInferida;
 
+          const estaArrastando = dragCard?.deIdx === idx;
+          const ehDestinoArraste =
+            dragCard !== null && dragCard.paraIdx === idx && dragCard.deIdx !== idx;
+          const rotuloArraste =
+            dados.perfil?.trim() ||
+            (reservada ? reservada.titulo : `Pág. orig. ${info!.pagina.numeroPagina}`);
+
           return (
             <div
               key={id}
               id={`card-pagina-${id}`}
+              data-step4-sort-idx={idx}
               className={[
-                'rounded-xl border p-4 sm:p-5 transition-colors flex flex-col sm:flex-row gap-4',
-                precisaManual
-                  ? 'border-amber-400 bg-amber-50/70'
-                  : reservada
-                    ? 'border-dashed border-slate-300 bg-slate-50/70'
-                    : 'border-slate-200 bg-white',
+                'relative rounded-xl border-2 p-4 sm:p-5 transition-all flex flex-col sm:flex-row gap-4',
+                ehDestinoArraste
+                  ? 'border-[#1D4ED8] ring-2 ring-[#1D4ED8]/25 bg-[#EFF6FF]'
+                  : precisaManual
+                    ? 'border-amber-400 bg-amber-50/70'
+                    : reservada
+                      ? 'border-dashed border-slate-300 bg-slate-50/70'
+                      : 'border-slate-200 bg-white',
+                estaArrastando ? 'opacity-40 border-dashed border-[#1D4ED8]' : '',
               ].join(' ')}
             >
+              {ehDestinoArraste && (
+                <div className="absolute -top-3 left-6 z-10 px-2.5 py-0.5 rounded bg-[#1D4ED8] text-white text-[11px] font-bold shadow-xs tabular-nums">
+                  Soltar aqui ({idx + 1}º · Pág. final {paginaFinal})
+                </div>
+              )}
+
+              {/* Alça de arrastar + setas rápidas */}
+              {onReordenarSelecionadas && idsValidosSelecionados.length > 1 && (
+                <div className="flex sm:flex-col items-center justify-between sm:justify-center gap-1.5 shrink-0 sm:pr-2 sm:border-r border-b sm:border-b-0 border-slate-200 pb-2 sm:pb-0">
+                  <div
+                    onPointerDown={(e) => iniciarDragCard(e, idx, rotuloArraste)}
+                    title="Segure e arraste para mudar a ordem"
+                    className="flex sm:flex-col items-center gap-1 px-2 py-1.5 sm:px-1.5 sm:py-2 rounded-lg bg-slate-100 hover:bg-[#EFF6FF] hover:text-[#1D4ED8] text-slate-600 cursor-grab active:cursor-grabbing select-none touch-none transition-colors"
+                  >
+                    <GripVertical className="w-4 h-4" />
+                    <span className="text-[11px] font-bold font-mono tabular-nums text-[#1D4ED8]">
+                      {idx + 1}º
+                    </span>
+                  </div>
+
+                  <div className="flex sm:flex-col items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={idx === 0 || gerandoPdf}
+                      onClick={() => moverCard(idx, idx - 1)}
+                      title="Subir uma posição"
+                      aria-label="Mover página para cima"
+                      className="w-7 h-7 rounded-md border border-slate-200 bg-white hover:bg-[#EFF6FF] hover:border-[#1D4ED8] hover:text-[#1D4ED8] disabled:opacity-30 text-slate-700 flex items-center justify-center cursor-pointer"
+                    >
+                      <ChevronUp className="w-4 h-4" />
+                    </button>
+                    <select
+                      value={idx}
+                      disabled={gerandoPdf}
+                      aria-label={`Posição de ${rotuloArraste}`}
+                      onChange={(e) => moverCard(idx, Number(e.target.value))}
+                      className="h-7 px-1 rounded-md border border-slate-200 bg-white text-[11px] font-bold text-slate-800 text-center tabular-nums cursor-pointer"
+                    >
+                      {idsValidosSelecionados.map((_, pos) => (
+                        <option key={pos} value={pos}>
+                          {pos + 1}º
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={idx === idsValidosSelecionados.length - 1 || gerandoPdf}
+                      onClick={() => moverCard(idx, idx + 1)}
+                      title="Descer uma posição"
+                      aria-label="Mover página para baixo"
+                      className="w-7 h-7 rounded-md border border-slate-200 bg-white hover:bg-[#EFF6FF] hover:border-[#1D4ED8] hover:text-[#1D4ED8] disabled:opacity-30 text-slate-700 flex items-center justify-center cursor-pointer"
+                    >
+                      <ChevronDown className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* Miniatura clicável para ampliar (ou marcador de página reservada) */}
               {reservada ? (
                 <div className="shrink-0 w-24 sm:w-28 self-start rounded-lg border border-dashed border-slate-300 bg-white aspect-[1/1.41] flex flex-col items-center justify-center p-2 text-center">
@@ -1345,8 +1591,8 @@ export function Step4Gerar({
             <p>
               1 capa · {paginasSumario}{' '}
               {paginasSumario === 1 ? 'pág. de sumário' : 'págs. de sumário'} ·{' '}
-              {idsSelecionados.length}{' '}
-              {idsSelecionados.length === 1 ? 'perfil' : 'perfis'}
+              {idsValidosSelecionados.length}{' '}
+              {idsValidosSelecionados.length === 1 ? 'perfil' : 'perfis'}
             </p>
           </div>
         </div>
@@ -1453,6 +1699,24 @@ export function Step4Gerar({
           </div>
         </div>
       </div>
+
+      {/* Etiqueta flutuante acompanhando o cursor ao arrastar uma página */}
+      {dragCard && (
+        <div
+          className="fixed z-50 pointer-events-none -translate-y-1/2 translate-x-3 px-3.5 py-2 rounded-xl border-2 border-[#1D4ED8] bg-white shadow-xl flex items-center gap-2 max-w-[260px]"
+          style={{ left: dragCard.x, top: dragCard.y }}
+        >
+          <GripVertical className="w-4 h-4 text-[#1D4ED8] shrink-0" />
+          <div className="min-w-0">
+            <p className="text-[11px] font-bold text-[#1D4ED8] tabular-nums">
+              Movendo: {dragCard.deIdx + 1}º → {dragCard.paraIdx + 1}º
+            </p>
+            <p className="text-[12.5px] font-semibold text-slate-900 truncate">
+              {dragCard.rotulo}
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* Modal simples para ampliar uma miniatura */}
       {zoomPagina && (

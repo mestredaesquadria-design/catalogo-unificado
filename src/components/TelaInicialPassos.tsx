@@ -1,5 +1,6 @@
 import {
   ArrowRight,
+  BookText,
   Bot,
   CheckCircle2,
   Download,
@@ -31,6 +32,7 @@ interface TelaInicialPassosProps {
   onIrParaEtapa: (etapa: EtapaAssistente) => void;
   onAbrirAtualizarModelo: () => void;
   onAbrirHistorico: () => void;
+  onAbrirManual?: () => void;
   onAbrirAssistente: (perguntaInicial?: string) => void;
 }
 
@@ -46,6 +48,7 @@ export function TelaInicialPassos({
   onIrParaEtapa,
   onAbrirAtualizarModelo,
   onAbrirHistorico,
+  onAbrirManual,
   onAbrirAssistente,
 }: TelaInicialPassosProps) {
   const totalPaginasImportadas = catalogos.reduce(
@@ -185,14 +188,26 @@ export function TelaInicialPassos({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => onAbrirAssistente()}
-          className="self-start md:self-end min-h-[48px] px-5 rounded-xl bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-[14.5px] font-semibold inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors"
-        >
-          <Bot className="w-5 h-5 shrink-0" />
-          <span>Abrir Assistente Virtual</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 self-start md:self-end shrink-0">
+          {onAbrirManual && (
+            <button
+              type="button"
+              onClick={onAbrirManual}
+              className="min-h-[44px] px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-[14px] font-semibold inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+            >
+              <BookText className="w-4 h-4 text-[#1D4ED8] shrink-0" />
+              <span>Manual de uso</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => onAbrirAssistente()}
+            className="min-h-[44px] px-4 rounded-xl bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-[14px] font-semibold inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+          >
+            <Bot className="w-4 h-4 shrink-0" />
+            <span>Assistente IA</span>
+          </button>
+        </div>
       </div>
 
       {/* Grade dos 5 passos separados e independentes */}
@@ -370,10 +385,21 @@ export function TelaInicialPassos({
             <span>Atualizar modelo</span>
           </button>
 
+          {onAbrirManual && (
+            <button
+              type="button"
+              onClick={onAbrirManual}
+              className="min-h-[42px] px-4 rounded-xl border border-[#1D4ED8]/30 bg-[#EFF6FF] hover:bg-blue-100 text-[#1D4ED8] text-[13.5px] font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer"
+            >
+              <BookText className="w-4 h-4" />
+              <span>Manual de uso</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onAbrirHistorico}
-            className="min-h-[42px] px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-[13.5px] font-semibold inline-flex items-center gap-2 transition-colors tabular-nums"
+            className="min-h-[42px] px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-[13.5px] font-semibold inline-flex items-center gap-2 transition-colors tabular-nums cursor-pointer"
           >
             <FolderClock className="w-4 h-4 text-slate-600" />
             <span>
