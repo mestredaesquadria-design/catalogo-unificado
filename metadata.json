@@ -1,0 +1,6 @@
+{
+  "name": "PDF Design Pro",
+  "description": "Estúdio gráfico completo na web para baixar, salvar, organizar e editar arquivos PDF com qualidade profissional e inteligência artificial integrada.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
